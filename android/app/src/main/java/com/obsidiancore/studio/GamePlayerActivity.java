@@ -90,43 +90,34 @@ public class GamePlayerActivity extends AppCompatActivity implements Choreograph
         hideSystemBars();
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
 
-        // Two entry points: an exported game APK (assets/game_project) or an
-        // in-app project launched from the Studio engine tab (intent extras).
-        String extraProject = getIntent().getStringExtra("project_name");
-        String extraRoot = getIntent().getStringExtra("projects_root");
-        boolean fromExtras = extraProject != null && !extraProject.isEmpty()
-            && extraRoot != null && !extraRoot.isEmpty();
-
-        String projName = fromExtras ? extraProject : "Game";
-        boolean is3D = fromExtras ? getIntent().getBooleanExtra("is_3d", true) : true;
+        String projName = "Game";
+        boolean is3D = true;
         String buildId = "1";
-        File runtimeRoot = fromExtras ? new File(extraRoot) : new File(getFilesDir(), "game_runtime");
+        File runtimeRoot = new File(getFilesDir(), "game_runtime");
 
-        if (!fromExtras) {
-            try {
-                AssetManager am = getAssets();
-                JSONObject meta = new JSONObject(readAssetText(am, "game_meta.json"));
-                projName = meta.optString("projectName", "Game");
-                is3D = meta.optBoolean("is3D", true);
-                buildId = meta.optString("buildId", "1");
+        try {
+            AssetManager am = getAssets();
+            JSONObject meta = new JSONObject(readAssetText(am, "game_meta.json"));
+            projName = meta.optString("projectName", "Game");
+            is3D = meta.optBoolean("is3D", true);
+            buildId = meta.optString("buildId", "1");
 
-                File projDir = new File(runtimeRoot, projName);
-                File stamp = new File(projDir, ".build_id");
-                boolean needExtract = !projDir.isDirectory() || !stamp.isFile();
-                if (!needExtract) {
-                    try (InputStream in = new java.io.FileInputStream(stamp)) {
-                        byte[] b = in.readAllBytes();
-                        if (!buildId.equals(new String(b, StandardCharsets.UTF_8))) needExtract = true;
-                    }
+            File projDir = new File(runtimeRoot, projName);
+            File stamp = new File(projDir, ".build_id");
+            boolean needExtract = !projDir.isDirectory() || !stamp.isFile();
+            if (!needExtract) {
+                try (InputStream in = new java.io.FileInputStream(stamp)) {
+                    byte[] b = in.readAllBytes();
+                    if (!buildId.equals(new String(b, StandardCharsets.UTF_8))) needExtract = true;
                 }
-                if (needExtract) {
-                    copyAssetTree(am, "game_project", projDir);
-                    try (FileOutputStream out = new FileOutputStream(stamp)) {
-                        out.write(buildId.getBytes(StandardCharsets.UTF_8));
-                    }
-                }
-            } catch (Exception ignored) {
             }
+            if (needExtract) {
+                copyAssetTree(am, "game_project", projDir);
+                try (FileOutputStream out = new FileOutputStream(stamp)) {
+                    out.write(buildId.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+        } catch (Exception ignored) {
         }
 
         float density = getResources().getDisplayMetrics().density;
