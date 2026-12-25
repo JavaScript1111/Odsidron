@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
 #include <android/log.h>
@@ -364,7 +365,18 @@ void createSwapchain(VkSwapchainKHR old = VK_NULL_HANDLE) {
         ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
         : caps.currentTransform;
     sci.compositeAlpha = alpha;
-    sci.presentMode = VK_PRESENT_MODE_FIFO_KHR; sci.clipped = VK_TRUE; sci.oldSwapchain = old;
+    // MAILBOX presents as soon as a frame is ready instead of waiting for the next vsync, so a
+    // frame that runs slightly long does not snap the whole app down to 30 Hz. FIFO is the
+    // always-available fallback, FIFO_RELAXED the last resort.
+    uint32_t pmCount = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(r.physical, r.surface, &pmCount, nullptr);
+    std::vector<VkPresentModeKHR> modes(pmCount);
+    if (pmCount) vkGetPhysicalDeviceSurfacePresentModesKHR(r.physical, r.surface, &pmCount, modes.data());
+    VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    for (VkPresentModeKHR pm : modes) if (pm == VK_PRESENT_MODE_MAILBOX_KHR) { presentMode = pm; break; }
+    if (presentMode == VK_PRESENT_MODE_FIFO_KHR)
+        for (VkPresentModeKHR pm : modes) if (pm == VK_PRESENT_MODE_FIFO_RELAXED_KHR) { presentMode = pm; break; }
+    sci.presentMode = presentMode; sci.clipped = VK_TRUE; sci.oldSwapchain = old;
 
     VkSwapchainKHR next = VK_NULL_HANDLE;
     check(vkCreateSwapchainKHR(r.device, &sci, nullptr, &next), "vkCreateSwapchainKHR");

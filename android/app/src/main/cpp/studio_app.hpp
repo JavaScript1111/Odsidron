@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #pragma once
 #include "gltf_loader.hpp"
 #include "studio_font.hpp"
@@ -6,6 +7,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct Rect {
@@ -112,6 +114,9 @@ public:
     bool runningLua = false;
     std::string prePlaySceneJson;
     std::string last2DFrameJson;
+    // The frame the runtime returned for the previous step, already parsed: the 2D overlay used to
+    // parse the same several-KB JSON a second time every frame.
+    JsonVal last2DFrameVal;
 
     // Script tabs & Obsidronium code editor
     std::vector<std::string> openScripts;
@@ -242,6 +247,18 @@ public:
     std::vector<MeshVertex> frame3DShadowCasters;
     std::vector<MeshVertex> frame3DLines;
     std::vector<MeshVertex> frame3DOverlayLines;
+    // Per-node vertex cache: a primitive only has to be re-tessellated when the node actually
+    // changes (transform, size, colour, texture, detail). A static scene is then a memcpy per
+    // frame instead of thousands of sin/cos and push_back calls.
+    struct MeshCacheEntry {
+        uint64_t hash = 0;
+        bool shadow = false;
+        std::vector<MeshVertex> verts;
+    };
+    std::unordered_map<std::string, MeshCacheEntry> meshCache;
+    int meshCacheSweepFrame = 0;
+    int culledMeshCount = 0;
+    int drawnMeshCount = 0;
     float viewProj[16]{};
     float lightVP[16]{};
     float skyTop[4]{0.12f, 0.43f, 0.77f, 1.0f};
@@ -251,6 +268,9 @@ public:
     bool has3DViewportVisible = true;
 
     std::vector<DrawBatch> uiBatches;
+    // Vertex buffers of the previous frame, recycled instead of freed: the UI is rebuilt every
+    // frame and re-growing these vectors hundreds of times per second is measurable on a phone.
+    std::vector<DrawBatch> uiBatchSpare;
 
     void init(const std::string &rootDir, const std::string &initialProjName, bool is3D,
               int fontFamily, int fontSize, int theme, int tabSpaces, bool lineNums, const std::string &customFont);

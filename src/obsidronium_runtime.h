@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT - Obsidronium runtime, see LICENSE */
 #ifndef OBSIDRONIUM_RUNTIME_H
 #define OBSIDRONIUM_RUNTIME_H
 

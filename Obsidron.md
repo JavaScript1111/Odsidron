@@ -4,6 +4,18 @@
 
 ---
 
+## 0. License
+
+**MIT.** Do whatever you like with it - fork, sell, ship closed-source games, rewrite it - the one
+condition is that the licence stays visible: keep `LICENSE` (copyright line included) with any copy
+of the code, and state that a product uses Obsidronium under the MIT License if it contains the
+runtime. Exported games embed the runtime, so the studio's export screen prints the sentence to put
+in the game's description. Vendored libraries keep their own terms, listed in `THIRD_PARTY.md`.
+
+Our own source files carry `SPDX-License-Identifier: MIT` on the first line.
+
+---
+
 ## 1. Overview
 
 **Obsidron** (also referred to as **Obsidronium**, file extension `.obs`, runtime `_VERSION == "Obsidronium 1.0 (Obsidian Core)"`) is a statically-transpilable, garbage-collected scripting and systems language implemented in C99 (`src/obsidian_core.c`, `src/obsidronium_runtime.h`).
@@ -698,3 +710,37 @@ parameters. **Fetch free** in the picker reloads the catalogue and the Java side
 `Other id...` still takes any id by hand. `android/tests/test_model_list.py` (CI step
 **Verify AI chat and game HUD**) fails the build if the default model is not free, if a curated
 id is not free, or if the picker loses its way out to the live catalogue.
+
+## 23. Why the game stuttered, and what changed in the renderer
+
+The 3D viewport rebuilt **every part of the scene from scratch, every frame, twice**: once for the
+colour pass and once for the shadow pass. A sphere at 24 segments is 1 728 vertices and each vertex
+went through `transformVert()`, which calls `sin`/`cos` up to six times per vertex, then through
+`push_back` into a vector that had just been allocated from zero capacity. Nothing was culled:
+parts behind the camera cost exactly as much as parts on screen.
+
+Four changes, all of them in the CPU path that feeds Vulkan:
+
+1. **Rotation is baked once per node.** `StudioScene::makeXform()` builds the 3x3 matrix
+   (`Rz * Ry * Rx`, the same order the old code applied) one time, and `xformPoint()` applies it
+   per vertex. `transformVert()` is still there for the editor gizmos. `android/tests/test_mesh_xform.cpp`
+   (CI step **Verify mesh transform and vertex cache**) compares both on 3 072 angle/point pairs;
+   the current worst delta is 2e-6.
+2. **Vertex cache per node.** `StudioApp::meshCache` keeps the generated vertices keyed by node id
+   and a hash of everything that changes them (transform, size, colour, transparency, corner radius,
+   segments, texture, detail scale). A static part is a `memcpy` now instead of a re-tessellation;
+   a moving part is still rebuilt, but with matrix math. Entries for deleted nodes are dropped, so
+   memory comes back.
+3. **Frustum culling.** Parts whose bounding sphere is fully behind the eye or outside the field of
+   view are skipped, and shadow casters are tested against the light's own ortho box. The counts show
+   up in the FPS badge (`FPS 60  18 parts  6 culled`).
+4. **No per-frame allocations.** `frame3DMesh`, `frame3DShadowCasters` and the UI vertex buffers
+   (`uiBatchSpare`) keep their capacity between frames, and the 2D overlay reuses the JSON it already
+   parsed in `step()` instead of parsing the same document a second time.
+
+The swapchain now asks for `VK_PRESENT_MODE_MAILBOX_KHR` (falling back to `FIFO_RELAXED`, then
+`FIFO`). With plain `FIFO` a frame that runs 17 ms misses vsync and the whole app snaps to 30 Hz;
+mailbox presents as soon as a frame is ready.
+
+Settings -> Graphics keeps the presets. **Performance** is the one to use on a phone: low mesh detail
+(the same sphere becomes 432 vertices instead of 3 888), fast shadows, 45 units of draw distance.

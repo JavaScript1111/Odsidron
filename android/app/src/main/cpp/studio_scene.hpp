@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -842,6 +843,54 @@ public:
         return sc;
     }
 
+    // Fast node transform. transformVert() below calls sin/cos on every vertex, and a sphere is
+    // a few thousand vertices rebuilt every frame, so the rotation matrix is baked once per node
+    // and reused for all of them. The rotation order matches transformVert: Rz * Ry * Rx.
+    struct Xform {
+        float m[9];
+        float px, py, pz;
+    };
+
+    static void mul33(const float *a, const float *b, float *out) {
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                out[r * 3 + c] = a[r * 3 + 0] * b[0 * 3 + c] +
+                                 a[r * 3 + 1] * b[1 * 3 + c] +
+                                 a[r * 3 + 2] * b[2 * 3 + c];
+            }
+        }
+    }
+
+    static Xform makeXform(const SceneNode &n) {
+        constexpr float kDeg = 3.14159265f / 180.0f;
+        float rx = n.rotX * kDeg, ry = n.rotY * kDeg, rz = n.rotZ * kDeg;
+        float cx = std::cos(rx), sx = std::sin(rx);
+        float cy = std::cos(ry), sy = std::sin(ry);
+        float cz = std::cos(rz), sz = std::sin(rz);
+        float mx[9] = {1, 0, 0, 0, cx, -sx, 0, sx, cx};
+        float my[9] = {cy, 0, sy, 0, 1, 0, -sy, 0, cy};
+        float mz[9] = {cz, -sz, 0, sz, cz, 0, 0, 0, 1};
+        float tmp[9], out[9];
+        mul33(my, mx, tmp);
+        mul33(mz, tmp, out);
+        Xform x;
+        for (int i = 0; i < 9; ++i) x.m[i] = out[i];
+        x.px = n.posX; x.py = n.posY; x.pz = n.posZ;
+        return x;
+    }
+
+    static Vec3f xformPoint(const Xform &x, float lx, float ly, float lz) {
+        return {x.px + x.m[0] * lx + x.m[1] * ly + x.m[2] * lz,
+                x.py + x.m[3] * lx + x.m[4] * ly + x.m[5] * lz,
+                x.pz + x.m[6] * lx + x.m[7] * ly + x.m[8] * lz};
+    }
+
+    // World-space bounding radius of a node, used for frustum culling.
+    static float boundRadius(const SceneNode &n) {
+        float hx = n.sizeX * 0.5f, hy = n.sizeY * 0.5f, hz = n.sizeZ * 0.5f;
+        return std::sqrt(hx * hx + hy * hy + hz * hz) + 0.01f;
+    }
+
     static Vec3f transformVert(const SceneNode &part, float lx, float ly, float lz) {
         constexpr float kDeg = 3.14159265f / 180.0f;
         float rx = part.rotX * kDeg, ry = part.rotY * kDeg, rz = part.rotZ * kDeg;
@@ -868,6 +917,9 @@ public:
 
     static void appendPartMesh(const SceneNode &part, std::vector<MeshVertex> &out,
                                float uvU0 = 0.0f, float uvV0 = 0.0f, float uvU1 = 1.0f, float uvV1 = 1.0f) {
+        // One transform for the whole part: thousands of vertices, six trig calls.
+        const Xform xf = makeXform(part);
+        auto tv = [&xf](float lx, float ly, float lz) { return xformPoint(xf, lx, ly, lz); };
         float hx = part.sizeX * 0.5f, hy = part.sizeY * 0.5f, hz = part.sizeZ * 0.5f;
         if (part.className == "Plane") hy = std::max(0.05f, hy);
         uint8_t r = (part.argbColor >> 16) & 0xFF;
@@ -909,9 +961,9 @@ public:
 
         if (part.className == "Wedge" || part.className == "WedgePart") {
             Vec3f v[6] = {
-                transformVert(part, -hx, -hy, -hz), transformVert(part,  hx, -hy, -hz),
-                transformVert(part,  hx, -hy,  hz), transformVert(part, -hx, -hy,  hz),
-                transformVert(part, -hx,  hy,  hz), transformVert(part,  hx,  hy,  hz)
+                tv( -hx, -hy, -hz), tv(  hx, -hy, -hz),
+                tv(  hx, -hy,  hz), tv( -hx, -hy,  hz),
+                tv( -hx,  hy,  hz), tv(  hx,  hy,  hz)
             };
             emitQuad(v[0], v[1], v[2], v[3]);
             emitQuad(v[3], v[2], v[5], v[4]);
@@ -926,7 +978,7 @@ public:
             int slices = segs;
             constexpr float kPi = 3.14159265f;
             auto pt = [&](float phi, float theta) {
-                return transformVert(part,
+                return tv(
                     std::cos(phi) * std::cos(theta) * hx,
                     std::sin(phi) * hy,
                     std::cos(phi) * std::sin(theta) * hz);
@@ -948,15 +1000,15 @@ public:
 
         if (part.className == "Cylinder") {
             constexpr float kTwoPi = 6.28318530f;
-            Vec3f topC = transformVert(part, 0, hy, 0);
-            Vec3f botC = transformVert(part, 0, -hy, 0);
+            Vec3f topC = tv( 0, hy, 0);
+            Vec3f botC = tv( 0, -hy, 0);
             for (int i = 0; i < segs; ++i) {
                 float f0 = (float)i / segs, f1 = (float)(i + 1) / segs;
                 float a0 = kTwoPi * f0, a1 = kTwoPi * f1;
-                Vec3f b0 = transformVert(part, std::cos(a0) * hx, -hy, std::sin(a0) * hz);
-                Vec3f b1 = transformVert(part, std::cos(a1) * hx, -hy, std::sin(a1) * hz);
-                Vec3f t0 = transformVert(part, std::cos(a0) * hx,  hy, std::sin(a0) * hz);
-                Vec3f t1 = transformVert(part, std::cos(a1) * hx,  hy, std::sin(a1) * hz);
+                Vec3f b0 = tv( std::cos(a0) * hx, -hy, std::sin(a0) * hz);
+                Vec3f b1 = tv( std::cos(a1) * hx, -hy, std::sin(a1) * hz);
+                Vec3f t0 = tv( std::cos(a0) * hx,  hy, std::sin(a0) * hz);
+                Vec3f t1 = tv( std::cos(a1) * hx,  hy, std::sin(a1) * hz);
                 emitQuadUV(b0, f0, 1.0f, b1, f1, 1.0f, t1, f1, 0.0f, t0, f0, 0.0f);
                 emitTriUV(topC, 0.5f, 0.5f, t1, 0.5f + 0.5f * std::cos(a1), 0.5f + 0.5f * std::sin(a1),
                           t0, 0.5f + 0.5f * std::cos(a0), 0.5f + 0.5f * std::sin(a0));
@@ -994,9 +1046,9 @@ public:
                 float dl = std::sqrt(dot3(d, d));
                 if (dl > 1e-6f) {
                     Vec3f p = Vec3f{qx, qy, qz} + d * (rad / dl);
-                    return transformVert(part, p.x, p.y, p.z);
+                    return tv( p.x, p.y, p.z);
                 }
-                return transformVert(part, lx, ly, lz);
+                return tv( lx, ly, lz);
             };
             auto emitGridFace = [&](int axis, float sign) {
                 const auto &us = (axis == 0) ? zs : xs;
@@ -1025,10 +1077,10 @@ public:
         }
 
         Vec3f v[8] = {
-            transformVert(part, -hx, -hy, -hz), transformVert(part,  hx, -hy, -hz),
-            transformVert(part,  hx,  hy, -hz), transformVert(part, -hx,  hy, -hz),
-            transformVert(part, -hx, -hy,  hz), transformVert(part,  hx, -hy,  hz),
-            transformVert(part,  hx,  hy,  hz), transformVert(part, -hx,  hy,  hz)
+            tv( -hx, -hy, -hz), tv(  hx, -hy, -hz),
+            tv(  hx,  hy, -hz), tv( -hx,  hy, -hz),
+            tv( -hx, -hy,  hz), tv(  hx, -hy,  hz),
+            tv(  hx,  hy,  hz), tv( -hx,  hy,  hz)
         };
         emitQuad(v[7], v[6], v[2], v[3]);
         emitQuad(v[0], v[1], v[5], v[4]);

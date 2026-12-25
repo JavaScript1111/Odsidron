@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "studio_app.hpp"
 #include "ai_examples.hpp"
@@ -659,6 +660,7 @@ void StudioApp::startSim() {
     showProjectsTab = false;
     activeScript.clear();
     last2DFrameJson.clear();
+    last2DFrameVal = JsonVal();
     syncOrientation();
     computeLayout();
     obsidian_project_set_viewport(g_obsidianProj, (int)std::max(64.0f, rViewport.w), (int)std::max(64.0f, rViewport.h));
@@ -677,6 +679,7 @@ void StudioApp::stopSim() {
     runningLua = false;
     if (currentIs3D) {
         last2DFrameJson.clear();
+        last2DFrameVal = JsonVal();
         if (!prePlaySceneJson.empty()) {
             JsonVal j = MiniJson::parse(prePlaySceneJson);
             if (j.type == JsonVal::J_OBJ && j.get("root")) {
@@ -785,6 +788,7 @@ void StudioApp::step(float dt) {
                 stopSim();
                 return;
             }
+            last2DFrameVal = std::move(res);
             if (currentIs3D) syncFromLua();
         }
     } else if (!runningLua && animPlaying) {
@@ -899,10 +903,18 @@ void StudioApp::computeLayout() {
 }
 
 void StudioApp::pushBatch(bool scissor, Rect sc) {
-    DrawBatch b;
-    b.hasScissor = scissor;
-    b.scissor = sc;
-    uiBatches.push_back(std::move(b));
+    if (uiBatches.size() < uiBatchSpare.size()) {
+        DrawBatch &b = uiBatchSpare[uiBatches.size()];
+        b.verts.clear();
+        b.hasScissor = scissor;
+        b.scissor = sc;
+        uiBatches.push_back(std::move(b));
+    } else {
+        DrawBatch b;
+        b.hasScissor = scissor;
+        b.scissor = sc;
+        uiBatches.push_back(std::move(b));
+    }
     hasClipRect = scissor;
     currentClipRect = sc;
 }
@@ -1493,6 +1505,7 @@ void StudioApp::buildFrame(float w, float h, float d) {
     width = w; height = h; density = std::max(1.5f, d);
     syncOrientation();
     computeLayout();
+    uiBatchSpare.swap(uiBatches);   // keep the vertex storage for reuse in pushBatch()
     uiBatches.clear();
     hitBoxes.clear();
     hasClipRect = false;
@@ -1736,19 +1749,80 @@ void StudioApp::build3DScene() {
         v0 = ty * 0.25f + pad; v1 = (ty + 1) * 0.25f - pad;
     };
     std::vector<const SceneNode *> meshes;
+    meshes.reserve(64);
     scene.collectMeshes(meshes);
     bool shadowsEnabled = showShadows && gfx.shadowMode != 0;
+    // Keep the big vertex buffers alive between frames: push_back on a fresh vector is the other
+    // half of the cost, next to tessellation.
+    frame3DMesh.reserve(std::max<size_t>(frame3DMesh.capacity(), meshes.size() * 512));
+    if (shadowsEnabled) frame3DShadowCasters.reserve(std::max<size_t>(frame3DShadowCasters.capacity(), meshes.size() * 512));
+
+    float tanY = std::tan(fovY * 0.5f);
+    float tanX = tanY * aspect;
+    // Conservative camera-frustum test for a bounding sphere: a node is skipped only when its
+    // whole sphere is behind the eye, off the side, or outside the light box.
+    auto inView = [&](const SceneNode &n) {
+        if (eye.x == 0.0f && eye.y == 0.0f && eye.z == 0.0f) return true;
+        float r = StudioScene::boundRadius(n);
+        Vec3f d{n.posX - eye.x, n.posY - eye.y, n.posZ - eye.z};
+        float fz = d.x * fwd.x + d.y * fwd.y + d.z * fwd.z;
+        if (fz < -r) return false;
+        float rx = d.x * right.x + d.y * right.y + d.z * right.z;
+        float uy = d.x * up.x + d.y * up.y + d.z * up.z;
+        float z = std::max(fz, 0.0f);
+        if (std::fabs(rx) > z * tanX + r) return false;
+        if (std::fabs(uy) > z * tanY + r) return false;
+        return true;
+    };
+    auto inLightBox = [&](const SceneNode &n) {
+        float r = StudioScene::boundRadius(n);
+        Vec3f d{n.posX - lEye.x, n.posY - lEye.y, n.posZ - lEye.z};
+        float fz = d.x * lFwd.x + d.y * lFwd.y + d.z * lFwd.z;
+        if (fz < lzn - r || fz > lzf + r) return false;
+        float rx = d.x * lRight.x + d.y * lRight.y + d.z * lRight.z;
+        float uy = d.x * lUp.x + d.y * lUp.y + d.z * lUp.z;
+        return (std::fabs(rx) <= S + r) && (std::fabs(uy) <= S + r);
+    };
+    // Hash of everything that changes the generated vertices; unchanged parts are copied out of
+    // the cache instead of being rebuilt.
+    auto meshHash = [&](const SceneNode &n, const std::string &cls, float cullScale) {
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&h](uint64_t v) { h ^= v; h *= 1099511628211ull; };
+        auto mixf = [&mix](float f) { uint32_t u; std::memcpy(&u, &f, sizeof(u)); mix(u); };
+        for (char c : cls) mix((uint64_t)(unsigned char)c);
+        for (char c : n.texturePath) mix((uint64_t)(unsigned char)c);
+        mixf(n.posX); mixf(n.posY); mixf(n.posZ);
+        mixf(n.rotX); mixf(n.rotY); mixf(n.rotZ);
+        mixf(n.sizeX); mixf(n.sizeY); mixf(n.sizeZ);
+        mixf(n.transparency); mixf(n.cornerRadius); mixf(cullScale);
+        mix((uint64_t)n.argbColor);
+        mix((uint64_t)(int64_t)n.segments);
+        return h;
+    };
+    std::unordered_set<std::string> liveIds;
+    liveIds.reserve(meshes.size() * 2);
+    int drawnMeshes = 0, culledMeshes = 0;
     for (const auto *p : meshes) {
         if (p->transparency >= 0.99f) continue;
         if (gfx.cullDistance > 0.0f) {
             float dx = p->posX - eye.x, dy = p->posY - eye.y, dz = p->posZ - eye.z;
             float reach = std::max({p->sizeX, p->sizeY, p->sizeZ}) * 0.5f + 1.0f;
-            if (dx * dx + dy * dy + dz * dz - reach * reach > gfx.cullDistance * gfx.cullDistance) continue;
+            if (dx * dx + dy * dy + dz * dz - reach * reach > gfx.cullDistance * gfx.cullDistance) {
+                ++culledMeshes;
+                continue;
+            }
+        }
+        bool visible = inView(*p);
+        bool lit = shadowsEnabled && p->castShadow && inLightBox(*p);
+        if (!visible) {
+            ++culledMeshes;
+            if (!lit) continue;
         }
         float u0 = 0, v0 = 0, u1 = 0.25f, v1 = 0.25f;
         tileUv(p->texturePath, u0, v0, u1, v1);
         if (p->className == "GltfModel" && !p->modelPath.empty()) {
             if (GltfModelAsset *gm = getOrLoadGltf(p->modelPath)) {
+                if (!visible) continue;
                 int aIdx = -1;
                 float aTime = 0.0f;
                 if (showAnimator && (animTargetNodeId == p->id || (animTargetNodeId.empty() && selectedId == p->id))) {
@@ -1762,14 +1836,40 @@ void StudioApp::build3DScene() {
                 if (shadowsEnabled && p->castShadow) {
                     gm->appendMesh(*p, aIdx, aTime, frame3DShadowCasters, u0, v0, u1, v1, nullptr);
                 }
+                ++drawnMeshes;
                 continue;
             }
         }
-        StudioScene::appendPartMesh(*p, frame3DMesh, u0, v0, u1, v1);
-        if (shadowsEnabled && p->castShadow) {
-            StudioScene::appendPartMesh(*p, frame3DShadowCasters);
+        // Cache key: the node id, plus the class name for a node that changed type in place.
+        std::string key = p->id;
+        key += '|';
+        key += p->className;
+        uint64_t h = meshHash(*p, p->className, StudioScene::meshDetailScale);
+        auto &slot = meshCache[key];
+        if (slot.hash != h || slot.verts.empty() || (slot.shadow && !shadowsEnabled)) {
+            slot.verts.clear();
+            StudioScene::appendPartMesh(*p, slot.verts, u0, v0, u1, v1);
+            slot.hash = h;
+            slot.shadow = shadowsEnabled;
+        }
+        if (visible && !slot.verts.empty()) {
+            frame3DMesh.insert(frame3DMesh.end(), slot.verts.begin(), slot.verts.end());
+            ++drawnMeshes;
+        }
+        if (lit && !slot.verts.empty()) {
+            frame3DShadowCasters.insert(frame3DShadowCasters.end(), slot.verts.begin(), slot.verts.end());
+        }
+        liveIds.insert(key);
+    }
+    // Drop cache entries of nodes that are gone, so deleting parts actually frees memory.
+    if (meshCache.size() > liveIds.size() + 32 || (++meshCacheSweepFrame % 240) == 0) {
+        for (auto it = meshCache.begin(); it != meshCache.end();) {
+            if (liveIds.find(it->first) == liveIds.end()) it = meshCache.erase(it);
+            else ++it;
         }
     }
+    culledMeshCount = culledMeshes;
+    drawnMeshCount = drawnMeshes;
 
     auto addLine = [&](std::vector<MeshVertex> &dst, Vec3f a, Vec3f b, uint32_t col) {
         dst.push_back({a.x, a.y, a.z, 0, 1, 0, col, 0, 0});
@@ -1867,7 +1967,7 @@ void StudioApp::renderLuaDrawOverlay(const Rect &area, bool applyClearColor) {
     auto fToU8 = [](double v) -> uint8_t {
         return (uint8_t)std::clamp((int)std::lround(v * 255.0), 0, 255);
     };
-    JsonVal j = MiniJson::parse(last2DFrameJson);
+    const JsonVal &j = last2DFrameVal;
     if (applyClearColor) {
         if (const JsonVal *cc = j.get("clear_color"); cc && cc->type == JsonVal::J_ARR && cc->arr.size() >= 3) {
             emitRect(area.x, area.y, area.w, area.h,
@@ -4160,8 +4260,16 @@ void StudioApp::renderGameOverlay(const Rect &area) {
     pushBatch(true, area);
     float fs = 8.4f * density;
     if (gfx.showFps) {
-        char buf[32];
-        std::snprintf(buf, sizeof(buf), "FPS %d", (int)std::lround(fpsValue));
+        // Parts drawn + culled tells you whether a scene is heavy on the CPU side at all, and the
+        // frame time is what actually decides between 30 and 60 Hz.
+        char buf[64];
+        if (drawnMeshCount > 0 || culledMeshCount > 0) {
+            std::snprintf(buf, sizeof(buf), "FPS %d  %d parts%s", (int)std::lround(fpsValue),
+                          drawnMeshCount,
+                          culledMeshCount > 0 ? ("  " + std::to_string(culledMeshCount) + " culled").c_str() : "");
+        } else {
+            std::snprintf(buf, sizeof(buf), "FPS %d", (int)std::lround(fpsValue));
+        }
         float w = font.measureWidth(buf, fs) + 12 * density;
         Rect r{area.x + 6 * density, area.y + 6 * density, w, fs + 8 * density};
         emitRect(r.x, r.y, r.w, r.h, StudioFont::rgba(12, 12, 12, 190));
@@ -5063,6 +5171,10 @@ void StudioApp::buildModal() {
         }
 
         float btnY = box.y + box.h - 32 * density;
+        // The exported APK embeds the Obsidronium runtime, so the MIT licence asks for this notice
+        // to travel with the game. It is printed here instead of hidden in the docs.
+        emitText("Uses Obsidronium (Obsidian Core) - MIT License", box.x + pad,
+                 btnY - 12 * density, 6.8f * density, Col::muted(), mw - pad * 2);
         float bw2 = (mw - pad * 3) * 0.62f;
         addBtn({box.x + pad, btnY, bw2, 26 * density}, "Build APK", Col::btnAct(), Col::text(), 9.0f * density,
                [this]() {

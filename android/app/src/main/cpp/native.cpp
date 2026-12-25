@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #include <jni.h>
 #include <csignal>
 #include <cstdio>

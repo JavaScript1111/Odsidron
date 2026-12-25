@@ -52,6 +52,11 @@ jobs:
         run: |
           g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src android/tests/test_ai_json.cpp -o /tmp/test_ai_json
           /tmp/test_ai_json
+      - name: Verify mesh transform and vertex cache (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src android/tests/test_mesh_xform.cpp -o /tmp/test_mesh_xform -lm
+          /tmp/test_mesh_xform
       - name: Verify animation clip model (host test)
         shell: bash
         run: |

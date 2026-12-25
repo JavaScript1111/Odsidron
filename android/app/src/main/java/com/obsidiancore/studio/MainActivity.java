@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 package com.obsidiancore.studio;
 
 import android.content.ContentValues;
