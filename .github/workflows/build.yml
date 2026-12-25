@@ -50,6 +50,22 @@ jobs:
             exit 1
           fi
           tail -30 android-build.log
+      - name: Verify native engines are packaged
+        working-directory: android
+        shell: bash
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          ls -l "$apk"
+          for lib in libobsidian_native.so libobsidian_ai.so libllama.so; do
+            line=$(unzip -l "$apk" | grep -E "lib/arm64-v8a/${lib}$" || true)
+            if [ -z "${line}" ]; then
+              echo "::error file=${apk}::${lib} missing from the APK"
+              unzip -l "$apk" | grep -E "lib/" || true
+              exit 1
+            fi
+            echo "${line}"
+          done
+          unzip -l "$apk" | grep -E "lib/arm64-v8a/" | awk '{print $1, $4}'
       - name: Package APK
         run: mkdir -p dist && cp android/app/build/outputs/apk/debug/app-debug.apk dist/ObsidianAI-debug.apk
       - uses: actions/upload-artifact@v4
