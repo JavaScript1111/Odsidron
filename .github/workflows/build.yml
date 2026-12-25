@@ -101,6 +101,7 @@ jobs:
           javac -cp "$ANDROID_HOME/platforms/android-35/android.jar" \
             -d /tmp/apk_verify_classes \
             android/app/src/main/java/com/obsidiancore/studio/ApkBuilder.java \
+            android/app/src/main/java/com/obsidiancore/studio/IconBuilder.java \
             android/tests/VerifyApkBuilder.java
           java -cp "/tmp/apk_verify_classes:$ANDROID_HOME/platforms/android-35/android.jar" \
             com.obsidiancore.studio.VerifyApkBuilder \
@@ -112,6 +113,9 @@ jobs:
           BADGING=$("$BT/aapt2" dump badging /tmp/apk_verify_out/SpaceDemo-standalone.apk)
           echo "$BADGING" | head -10
           echo "$BADGING" | grep -q "package: name='com.obsidiancore.game.space_demo'"
+          echo "$BADGING" | grep -q "versionCode='42'"
+          echo "$BADGING" | grep -q "versionName='3.2.1'"
+          unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "res/mipmap.*/ic_launcher.png"
           echo "$BADGING" | grep -q "application-label:'Space Demo'"
           echo "$BADGING" | grep -q "launchable-activity: name='com.obsidiancore.studio.GamePlayerActivity'"
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_project/main.obs"

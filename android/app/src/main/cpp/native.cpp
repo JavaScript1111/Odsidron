@@ -93,18 +93,41 @@ Java_com_obsidiancore_studio_MainActivity_nativeStudioInit(
         }
         e->DeleteLocalRef(cls);
     };
-    g_studio->callbacks.buildApk = [](const std::string &projName, const std::string &appName, bool is3D) {
+    g_studio->callbacks.buildApk = [](const std::string &projName, const std::string &appName, bool is3D,
+                                      const std::string &pkgId, const std::string &versionName, int versionCode,
+                                      const std::string &iconPath, const std::string &keyAlias,
+                                      const std::string &keyPass) {
         JNIEnv *e = getEnv();
         if (!e || !g_activity) return;
         jclass cls = e->GetObjectClass(g_activity);
-        jmethodID mid = e->GetMethodID(cls, "nativeCbBuildApk", "(Ljava/lang/String;Ljava/lang/String;Z)V");
+        jmethodID mid = e->GetMethodID(cls, "nativeCbBuildApk",
+            "(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
         if (mid) {
             jstring jp = e->NewStringUTF(projName.c_str());
             jstring ja = e->NewStringUTF(appName.c_str());
-            e->CallVoidMethod(g_activity, mid, jp, ja, is3D ? JNI_TRUE : JNI_FALSE);
+            jstring jpk = e->NewStringUTF(pkgId.c_str());
+            jstring jvn = e->NewStringUTF(versionName.c_str());
+            jstring ji = e->NewStringUTF(iconPath.c_str());
+            jstring jka = e->NewStringUTF(keyAlias.c_str());
+            jstring jkp = e->NewStringUTF(keyPass.c_str());
+            e->CallVoidMethod(g_activity, mid, jp, ja, is3D ? JNI_TRUE : JNI_FALSE,
+                              jpk, jvn, (jint)versionCode, ji, jka, jkp);
             e->DeleteLocalRef(jp);
             e->DeleteLocalRef(ja);
+            e->DeleteLocalRef(jpk);
+            e->DeleteLocalRef(jvn);
+            e->DeleteLocalRef(ji);
+            e->DeleteLocalRef(jka);
+            e->DeleteLocalRef(jkp);
         }
+        e->DeleteLocalRef(cls);
+    };
+    g_studio->callbacks.pickAppIcon = []() {
+        JNIEnv *e = getEnv();
+        if (!e || !g_activity) return;
+        jclass cls = e->GetObjectClass(g_activity);
+        jmethodID mid = e->GetMethodID(cls, "nativeCbOpenIconPicker", "()V");
+        if (mid) e->CallVoidMethod(g_activity, mid);
         e->DeleteLocalRef(cls);
     };
     g_studio->callbacks.setOrientationPortrait = [](bool portrait) {
@@ -242,6 +265,12 @@ Java_com_obsidiancore_studio_MainActivity_nativeStudioSetCustomFont(JNIEnv *env,
                                           g_studio->prefLineNumbers, p);
         }
     }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_obsidiancore_studio_MainActivity_nativeStudioSetAppIcon(JNIEnv *env, jclass, jstring jPath) {
+    std::lock_guard<std::mutex> lk(g_studioMutex);
+    if (g_studio) g_studio->setAppIconPath(fromJava(env, jPath));
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -26,7 +26,13 @@ struct StudioCallbacks {
     std::function<void()> openFontPicker;
     std::function<void(const std::string &projName, const std::string &nodeId)> openTexturePicker;
     std::function<void(const std::string &projName, const std::string &nodeId)> openModelPicker;
-    std::function<void(const std::string &projName, const std::string &appName, bool is3D)> buildApk;
+    // project, app label, is3D, package id, version name, version code, icon file,
+    // signing key alias + password (empty alias = the studio release identity)
+    std::function<void(const std::string &projName, const std::string &appName, bool is3D,
+                       const std::string &pkgId, const std::string &versionName, int versionCode,
+                       const std::string &iconPath, const std::string &keyAlias,
+                       const std::string &keyPass)> buildApk;
+    std::function<void()> pickAppIcon;
     std::function<void(bool)> setOrientationPortrait;
     std::function<void(const std::string &kind, const std::string &name)> createProject;
     std::function<void(const std::string &oldName, const std::string &newName)> renameProject;
@@ -39,7 +45,7 @@ class StudioApp {
 public:
     enum class RibbonTab { PROJECTS, HOME, CREATE, VIEW, SCRIPTS };
     enum class ToolMode { SELECT, MOVE, SCALE, ROTATE };
-    enum class ModalKind { NONE, INSERT, COLOR, MATERIAL, SHAPE, SETTINGS, TEXT_PROMPT, NEW_PROJECT, REPARENT, SKY };
+    enum class ModalKind { NONE, INSERT, COLOR, MATERIAL, SHAPE, SETTINGS, TEXT_PROMPT, NEW_PROJECT, REPARENT, SKY, EXPORT };
 
     float width = 1080.0f;
     float height = 2200.0f;
@@ -100,6 +106,18 @@ public:
     int circleSegments = 32;
     std::string prefCustomFontPath;
 
+    // APK export settings (Build APK dialog)
+    struct ExportSettings {
+        std::string appName;
+        std::string pkgId;
+        std::string versionName = "1.0.0";
+        int versionCode = 1;
+        std::string iconPath;      // absolute path of the chosen launcher icon
+        std::string keyAlias;      // empty = studio release key
+        std::string keyPassword;
+    } exportSettings;
+    bool exportSettingsInit = false;
+
     // Modals & prompts
     ModalKind modal = ModalKind::NONE;
     std::string insertParentId;
@@ -123,10 +141,19 @@ public:
     float animScrollY = 0.0f;
     int animBoneNodeIdx = 0;
     int animTrackIdx = 0;           // selected track inside activeAnim
+    bool animAutoKey = true;        // moving a part at the playhead writes a key there
     float gltfLiveAnimTime = 0.0f;
     std::unordered_map<std::string, GltfModelAsset> gltfCache;
     std::unordered_map<std::string, AnimDoc> animDocCache;   // live playback cache (per clip file)
     std::string lastAutoScrollSelection;
+
+    // Equirectangular sky panorama (own GPU image, not part of the atlas)
+    std::vector<uint8_t> skyRgba;
+    int skyW = 0, skyH = 0;
+    uint64_t skyVersion = 0;
+    std::string skyLoadedPath;
+    std::vector<UiVertex> skyVerts;   // 6 gradient verts, or a textured panorama grid
+    bool skyTextureActive = false;
 
     // 3D texture atlas (1024x1024, 4x4 tiles of 256x256)
     static constexpr uint32_t kTexAtlasSize = 1024;
@@ -168,6 +195,12 @@ public:
     void openProject(const std::string &projName, bool is3D);
     void applyFont(const std::string &customPath, int family);
     void applyNodeTexture(const std::string &nodeId, const std::string &relPath);
+    void setAppIconPath(const std::string &absPath) { exportSettings.iconPath = absPath; }
+    bool loadSkyTexture(const std::string &relPath);
+    void buildSkyGeometry(const Rect &vp);
+    void animAutoKeyFor(SceneNode &n);
+    void animPrimeTrack(SceneNode &n);   // records the base pose at t=0 before an edit
+    void animSetTime(float t);            // pause + snap + apply a scrub position
     void applyNodeModel(const std::string &nodeId, const std::string &relPath);
     GltfModelAsset *getOrLoadGltf(const std::string &relPath);
     void step(float dt);
@@ -187,7 +220,10 @@ private:
     Rect currentClipRect{0, 0, 0, 0};
     bool hasClipRect = false;
 
-    int touchMode = 0; // 0=none, 1=orbit, 2=pan_pinch, 3=gizmo, 5=scroll_ribbon, 6=scroll_exp, 7=scroll_props, 8=scroll_ed, 9=scroll_out, 10=scroll_proj, 11=close_play, 12=wheel_hs, 13=wheel_val
+    Rect rAnimTrack{0, 0, 0, 0};
+    float animScrubMaxT = 1.0f;
+
+    int touchMode = 0; // 0=none, 1=orbit, 2=pan_pinch, 3=gizmo, 5=scroll_ribbon, 6=scroll_exp, 7=scroll_props, 8=scroll_ed, 9=scroll_out, 10=scroll_proj, 11=close_play, 12=wheel_hs, 13=wheel_val, 14=timeline_scrub
     int dragAxis = -1;
     int closePointerId = -1;
     float downX = 0, downY = 0, lastX = 0, lastY = 0, lastPinch = -1;
@@ -195,6 +231,7 @@ private:
     Rect rWheel{0, 0, 0, 0}, rValBar{0, 0, 0, 0};
     struct GizmoTip { int axis; float sx, sy, bx, by; };
     std::vector<GizmoTip> gizmoTips;
+    std::vector<int> gamePointers;   // pointers currently delivered to the running game
 
     Vec3f eye{}, fwd{}, right{}, up{};
     float focalLen = 600.0f;

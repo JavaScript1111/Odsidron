@@ -487,6 +487,59 @@ tracks, they can only *own* a clip that plays on their parts.
   plays its clip every frame (editor, Play mode and exported games); the clip's
   tracks drive the parts they name, exactly like a Roblox `AnimationTrack`.
 
+### 16.1 Time, FPS and auto-keying
+
+`fps` (1..240, default 30) is stored in the clip and governs authoring:
+
+```json
+{"name":"wave","loop":true,"fps":60,"length":2.5,"tracks":[]}
+```
+
+- All scrub positions and captured keys snap to the frame grid `1/fps`, so
+  scrubbing to 1.14 s writes a key exactly at 1.14 s.
+- **Len** sets the clip duration (`length`); keys past it extend the clip.
+- **AutoKey** (on by default): with the animator open, moving / rotating / scaling
+  a part records a key for that part at the playhead. The first edit of a part
+  that has no track yet also snapshots its untouched pose at `t = 0`, so scrubbing
+  back to 0 shows the original placement while the playhead frame holds the new one.
+- The timeline bar is a continuous scrub surface (drag anywhere on it); the header
+  shows `t=…s f<frame>/<total> @ <fps>fps`.
+
 Studio workflow: select a part → ribbon **Anim** → **+ Part** (adds the track) →
-scrub the timeline → move/rotate/scale with the gizmo → **+ Key** → **Play**.
+scrub the timeline → move/rotate/scale with the gizmo (auto-key) → **Play**.
 **Save** writes the file and attaches it to the owning part or model.
+
+## 17. Sky Panorama
+
+The `Environment` node accepts an equirectangular panorama (`2:1`, e.g. 4096×2048):
+
+```json
+{"name":"Environment","className":"Environment","clockTime":14,
+ "skyPreset":"Day","skyTexture":"assets/sky_dusk.jpg","skyTextureRotation":0.0}
+```
+
+- Ribbon **Sky** → **Sky Image** picks an image (it is copied into the project's
+  `assets/`); **Clear** returns to the gradient sky driven by `skyTopColor` /
+  `skyBotColor` / `clockTime`; **-15 / +15** rotate the panorama.
+- The renderer samples the panorama by view direction (true equirectangular
+  mapping, repeat along U), so it pans correctly while orbiting the camera, and it
+  is drawn in the editor, in Play mode and in exported games.
+- Without a panorama the six-vertex top/horizon gradient is used, exactly as before.
+
+## 18. Exporting an APK (Build APK sheet)
+
+The **Build APK** ribbon button opens the export sheet. Everything is configured
+per project and applied while the APK is assembled on the device:
+
+| Field | Effect |
+| --- | --- |
+| Application | launcher label (`android:label`) |
+| Package id | `package=` of the exported APK |
+| Version name | `android:versionName` (any string) |
+| Version code | `android:versionCode` (integer, used for updates) |
+| App icon | the chosen image replaces every `res/mipmap*/ic_launcher.png` in the base APK (centre-cropped square, 512×512) |
+| Signing key | empty alias = the studio release identity; a name creates a password-protected `PKCS12` keystore under `filesDir/signing/<alias>.p12`, reused on every later build so updates install over the previous APK |
+| Key password | unlocks/creates that keystore (min. 4 characters) |
+
+The built APK is saved to `Downloads` (or shared through the system sheet); the
+studio does not install packages itself and declares no permissions.

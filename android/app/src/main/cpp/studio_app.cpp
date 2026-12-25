@@ -183,11 +183,160 @@ int StudioApp::ensureTextureTile(const std::string &relPath) {
 
 void StudioApp::applyNodeTexture(const std::string &nodeId, const std::string &relPath) {
     if (auto *n = scene.findById(nodeId)) {
+        // The Environment node accepts a panorama instead of a surface texture.
+        if (n->className == "Environment") {
+            n->skyTexture = relPath;
+            loadSkyTexture(relPath);
+            scene.saveToFile(currentProjectDir + "/scene.json");
+            return;
+        }
         n->texturePath = relPath;
         if (!relPath.empty()) ensureTextureTile(relPath);
         scene.saveToFile(currentProjectDir + "/scene.json");
         appendOutput("Texture applied to " + n->name, Col::muted());
     }
+}
+
+// Loads an equirectangular panorama and resamples it to 1024x512 RGBA for the GPU.
+bool StudioApp::loadSkyTexture(const std::string &relPath) {
+    skyLoadedPath = relPath;
+    skyRgba.clear();
+    skyW = 0;
+    skyH = 0;
+    skyVersion++;
+    if (relPath.empty() || currentProjectDir.empty()) return false;
+    std::string full = currentProjectDir + "/" + relPath;
+    int w = 0, h = 0, comp = 0;
+    unsigned char *pix = stbi_load(full.c_str(), &w, &h, &comp, 4);
+    if (!pix || w <= 0 || h <= 0) {
+        if (pix) stbi_image_free(pix);
+        appendOutput("Sky texture could not be decoded: " + relPath, Col::red());
+        return false;
+    }
+    const int tw = 1024, th = 512;
+    skyRgba.assign((size_t)tw * (size_t)th * 4, 0);
+    for (int py = 0; py < th; ++py) {
+        float sy = ((float)py + 0.5f) / (float)th * (float)(h - 1);
+        int y0 = (int)sy;
+        int y1 = std::min(h - 1, y0 + 1);
+        float fy = sy - (float)y0;
+        for (int px = 0; px < tw; ++px) {
+            float sx = ((float)px + 0.5f) / (float)tw * (float)(w - 1);
+            int x0 = (int)sx;
+            int x1 = std::min(w - 1, x0 + 1);
+            float fx = sx - (float)x0;
+            size_t dst = ((size_t)py * (size_t)tw + (size_t)px) * 4;
+            for (int c = 0; c < 4; ++c) {
+                float v00 = pix[((size_t)y0 * (size_t)w + (size_t)x0) * 4 + (size_t)c];
+                float v10 = pix[((size_t)y0 * (size_t)w + (size_t)x1) * 4 + (size_t)c];
+                float v01 = pix[((size_t)y1 * (size_t)w + (size_t)x0) * 4 + (size_t)c];
+                float v11 = pix[((size_t)y1 * (size_t)w + (size_t)x1) * 4 + (size_t)c];
+                float v = (v00 * (1.0f - fx) + v10 * fx) * (1.0f - fy) +
+                          (v01 * (1.0f - fx) + v11 * fx) * fy;
+                skyRgba[dst + (size_t)c] = (uint8_t)std::clamp((int)std::lround(v), 0, 255);
+            }
+        }
+    }
+    stbi_image_free(pix);
+    skyW = tw;
+    skyH = th;
+    skyVersion++;
+    appendOutput("Sky texture loaded: " + relPath, Col::muted());
+    return true;
+}
+
+// Builds the screen-space sky: either the 6-vertex colour gradient or a panorama grid
+// whose UVs come from the view ray of every grid vertex (true equirectangular mapping,
+// so the image pans correctly while orbiting the camera).
+void StudioApp::buildSkyGeometry(const Rect &vp) {
+    skyVerts.clear();
+    const SceneNode *env = scene.environment();
+    std::string texPath = env ? env->skyTexture : std::string();
+    float rot = env ? env->skyTextureRotation : 0.0f;
+    const float atlasUv = 1.5f / (float)StudioFont::kAtlasSize;
+    if (!texPath.empty() && skyLoadedPath != texPath) loadSkyTexture(texPath);
+    skyTextureActive = !texPath.empty() && skyW > 0 && !skyRgba.empty();
+
+    if (!skyTextureActive) {
+        uint32_t cTop = StudioFont::rgba((uint8_t)(std::clamp(skyTop[0], 0.0f, 1.0f) * 255.0f),
+                                        (uint8_t)(std::clamp(skyTop[1], 0.0f, 1.0f) * 255.0f),
+                                        (uint8_t)(std::clamp(skyTop[2], 0.0f, 1.0f) * 255.0f));
+        uint32_t cBot = StudioFont::rgba((uint8_t)(std::clamp(skyBot[0], 0.0f, 1.0f) * 255.0f),
+                                        (uint8_t)(std::clamp(skyBot[1], 0.0f, 1.0f) * 255.0f),
+                                        (uint8_t)(std::clamp(skyBot[2], 0.0f, 1.0f) * 255.0f));
+        skyVerts.push_back({vp.x, vp.y, atlasUv, atlasUv, cTop});
+        skyVerts.push_back({vp.x + vp.w, vp.y, atlasUv, atlasUv, cTop});
+        skyVerts.push_back({vp.x + vp.w, vp.y + vp.h, atlasUv, atlasUv, cBot});
+        skyVerts.push_back({vp.x, vp.y, atlasUv, atlasUv, cTop});
+        skyVerts.push_back({vp.x + vp.w, vp.y + vp.h, atlasUv, atlasUv, cBot});
+        skyVerts.push_back({vp.x, vp.y + vp.h, atlasUv, atlasUv, cBot});
+        return;
+    }
+
+    const int NX = 32, NY = 16;
+    const uint32_t white = StudioFont::rgba(255, 255, 255, 255);
+    float cx = vp.x + vp.w * 0.5f, cy = vp.y + vp.h * 0.5f;
+    float focal = std::max(1.0f, focalLen);
+    auto dirAt = [&](float sx, float sy, float &u, float &v) {
+        float nx = (sx - cx) / focal;
+        float ny = (cy - sy) / focal;
+        Vec3f d = norm3(fwd + right * nx + up * ny);
+        u = 0.5f + std::atan2(d.x, d.z) / 6.2831853f + rot / 360.0f;
+        v = 0.5f + std::asin(std::clamp(d.y, -1.0f, 1.0f)) / 3.14159265f;
+        v = 1.0f - v;   // v=0 is the top row of the panorama (zenith)
+    };
+    for (int j = 0; j < NY; ++j) {
+        float y0 = vp.y + vp.h * (float)j / (float)NY;
+        float y1 = vp.y + vp.h * (float)(j + 1) / (float)NY;
+        for (int i = 0; i < NX; ++i) {
+            float x0 = vp.x + vp.w * (float)i / (float)NX;
+            float x1 = vp.x + vp.w * (float)(i + 1) / (float)NX;
+            float ua, va, ub, vb, uc, vc, ud, vd;
+            dirAt(x0, y0, ua, va);
+            dirAt(x1, y0, ub, vb);
+            dirAt(x1, y1, uc, vc);
+            dirAt(x0, y1, ud, vd);
+            // Keep U continuous inside a quad so the seam does not streak.
+            if (ub - ua > 0.5f) ub -= 1.0f; else if (ub - ua < -0.5f) ub += 1.0f;
+            if (uc - ua > 0.5f) uc -= 1.0f; else if (uc - ua < -0.5f) uc += 1.0f;
+            if (ud - ua > 0.5f) ud -= 1.0f; else if (ud - ua < -0.5f) ud += 1.0f;
+            skyVerts.push_back({x0, y0, ua, va, white});
+            skyVerts.push_back({x1, y0, ub, vb, white});
+            skyVerts.push_back({x1, y1, uc, vc, white});
+            skyVerts.push_back({x0, y0, ua, va, white});
+            skyVerts.push_back({x1, y1, uc, vc, white});
+            skyVerts.push_back({x0, y1, ud, vd, white});
+        }
+    }
+}
+
+// Records a keyframe for `n` at the playhead. This is what makes "scrub to 1.14s, drag
+// the part, scrub back to 0" behave like a real animation editor.
+void StudioApp::animSetTime(float t) {
+    animPlaying = false;
+    animTime = std::max(0.0f, activeAnim.snap(t));
+    animApplyActive(animTime);
+}
+
+// Moving a part that has no track yet must not make t=0 jump to the new pose:
+// snapshot the pose the part had before the edit as the key at 0.
+void StudioApp::animPrimeTrack(SceneNode &n) {
+    if (!showAnimator || activeAnimFile.empty() || !animAutoKey) return;
+    if (!n.canAnimate()) return;
+    if (activeAnim.findTrack(n.id)) return;
+    AnimTrack &tr = activeAnim.ensureTrack(n);
+    tr.upsert(AnimTrack::capture(n, 0.0f));
+    animTrackIdx = std::max(0, activeAnim.trackIndex(n.id));
+}
+
+void StudioApp::animAutoKeyFor(SceneNode &n) {
+    if (!showAnimator || activeAnimFile.empty() || !animAutoKey) return;
+    if (!n.canAnimate()) return;
+    float t = activeAnim.snap(animTime);
+    AnimTrack &tr = activeAnim.ensureTrack(n);
+    tr.upsert(AnimTrack::capture(n, t));
+    animTrackIdx = std::max(0, activeAnim.trackIndex(n.id));
+    animSaveActive();
 }
 
 GltfModelAsset *StudioApp::getOrLoadGltf(const std::string &relPath) {
@@ -257,6 +406,15 @@ void StudioApp::syncOrientation() {
 void StudioApp::openProject(const std::string &projName, bool is3D) {
     stopSim();
     saveActiveScript();
+    // Export sheet defaults follow the project that is open.
+    exportSettings = ExportSettings{};
+    exportSettingsInit = false;
+    skyLoadedPath.clear();
+    skyRgba.clear();
+    skyW = skyH = 0;
+    skyVersion++;
+    skyVerts.clear();
+    gamePointers.clear();
     openScripts.clear();
     activeScript.clear();
     showProjectsTab = false;
@@ -380,6 +538,7 @@ void StudioApp::startSim() {
         return;
     }
     if (err) obsidian_free(err);
+    gamePointers.clear();
     runningLua = true;
     showProjectsTab = false;
     activeScript.clear();
@@ -396,6 +555,7 @@ void StudioApp::stopSim() {
         g_obsidianProj = nullptr;
     }
     bool wasRun = runningLua;
+    gamePointers.clear();
     runningLua = false;
     if (currentIs3D) {
         last2DFrameJson.clear();
@@ -1222,6 +1382,7 @@ void StudioApp::buildFrame(float w, float h, float d) {
         return;
     } else if (currentIs3D) {
         build3DScene();
+        buildSkyGeometry(rViewport);
         pushBatch(true, rViewport);
         std::vector<const SceneNode *> uiNodes;
         scene.collectUi(uiNodes);
@@ -1702,10 +1863,7 @@ void StudioApp::buildTopRibbon() {
         ribBtn("Build APK", false, Col::btnAct(), [this]() {
             saveActiveScript();
             if (currentIs3D) scene.saveToFile(currentProjectDir + "/scene.json");
-            promptTitle = "Build APK - App Name";
-            promptValue = currentProjectName.empty() ? "MyGame" : currentProjectName;
-            promptTargetKey = "BuildApkAppName";
-            modal = ModalKind::TEXT_PROMPT;
+            modal = ModalKind::EXPORT;
         });
         ribBtn("Select", toolMode == ToolMode::SELECT, 0, [this]() { toolMode = ToolMode::SELECT; });
         ribBtn("Move", toolMode == ToolMode::MOVE, 0, [this]() { toolMode = ToolMode::MOVE; });
@@ -2214,6 +2372,7 @@ void StudioApp::buildRightDock() {
 }
 
 void StudioApp::buildAnimatorDock(const Rect &area) {
+    rAnimTrack = {0, 0, 0, 0};
     pushBatch(true, area);
     emitRect(area.x, area.y, area.w, area.h, Col::panel());
     emitRect(area.x, area.y, area.w, 1, Col::border());
@@ -2507,6 +2666,21 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
         activeAnim.length = std::max(activeAnim.duration(), activeAnim.length) + 0.5f;
         animSaveActive();
     });
+    toolBtn("FPS " + std::to_string(activeAnim.fps), false, [this]() {
+        promptTitle = "Animation FPS (1..240)";
+        promptValue = std::to_string(activeAnim.fps);
+        promptTargetKey = "AnimFps";
+        modal = ModalKind::TEXT_PROMPT;
+    });
+    toolBtn("Len " + fmtNum(activeAnim.length) + "s", false, [this]() {
+        promptTitle = "Animation Length (seconds)";
+        promptValue = fmtNum(std::max(0.5f, activeAnim.length));
+        promptTargetKey = "AnimLen";
+        modal = ModalKind::TEXT_PROMPT;
+    });
+    toolBtn(animAutoKey ? "AutoKey:ON" : "AutoKey:OFF", animAutoKey, [this]() {
+        animAutoKey = !animAutoKey;
+    });
 
     int ntracks = (int)activeAnim.tracks.size();
     if (ntracks > 0) animTrackIdx = std::clamp(animTrackIdx, 0, ntracks - 1);
@@ -2515,7 +2689,10 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
     int keyCount = ntracks > 0 ? (int)activeAnim.tracks[(size_t)animTrackIdx].keys.size() : 0;
     float maxT = std::max(2.5f, activeAnim.duration());
 
-    emitText("t=" + fmtNum(animTime) + "s / " + fmtNum(maxT) + "s   track: " + trkName +
+    int curFrame = (int)std::lround(animTime * (float)std::max(1, activeAnim.fps));
+    emitText("t=" + fmtNum(animTime) + "s  f" + std::to_string(curFrame) + "/" +
+                 std::to_string(std::max(1, activeAnim.frameCount())) + " @ " +
+                 std::to_string(activeAnim.fps) + "fps   track: " + trkName +
                  "   keys: " + std::to_string(keyCount),
              tlRect.x + pad, tlRect.y + 22 * density, 7.4f * density, Col::muted(), tlRect.w - pad * 2);
 
@@ -2557,14 +2734,13 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
     emitRect(track.x, track.y, track.w * prog, track.h, StudioFont::rgba(52, 52, 52, 180));
     emitRect(track.x + track.w * prog - 1.5f * density, track.y, 3.0f * density, track.h, Col::accent());
 
-    for (int sg = 0; sg < 8; ++sg) {
-        float sw = track.w / 8.0f;
-        addHitBox({track.x + sg * sw, track.y, sw, track.h}, [this, sg, maxT]() {
-            animPlaying = false;
-            animTime = ((float)sg + 0.5f) / 8.0f * maxT;
-            animApplyActive(animTime);
-        });
-    }
+    // The whole bar is a scrub surface (touchMode 14 in onTouch): drag anywhere on it and
+    // the playhead follows with frame snapping, so 1.14s is reachable by hand.
+    rAnimTrack = track;
+    animScrubMaxT = maxT;
+    addHitBox({track.x, track.y, track.w, track.h}, [this]() {
+        // The move handler already applied the time; a tap keeps the scrubbed position.
+    });
 
     if (ntracks > 0) {
         const auto &keys = activeAnim.tracks[(size_t)animTrackIdx].keys;
@@ -2855,7 +3031,7 @@ void StudioApp::buildModal() {
         if (modal != ModalKind::TEXT_PROMPT) modal = ModalKind::NONE;
     });
 
-    bool wideModal = (modal == ModalKind::SKY || modal == ModalKind::COLOR);
+    bool wideModal = (modal == ModalKind::SKY || modal == ModalKind::COLOR || modal == ModalKind::EXPORT);
     float mw = std::min(width - 20 * density, wideModal ? 440.0f * density : 350.0f * density);
     float mh = std::min(height - 20 * density, wideModal ? 330.0f * density : 350.0f * density);
     if (modal == ModalKind::TEXT_PROMPT) mh = 132.0f * density;
@@ -3083,6 +3259,66 @@ void StudioApp::buildModal() {
                });
         y += 28 * density;
 
+        // Row 2b: panorama sky image (equirectangular) instead of the flat gradient
+        {
+            SceneNode *env2 = scene.findEnvironment();
+            std::string skyTex = env2 ? env2->skyTexture : std::string();
+            float rot = env2 ? env2->skyTextureRotation : 0.0f;
+            std::string skyLbl = skyTex.empty() ? std::string("Gradient sky") : skyTex;
+            auto sl = skyLbl.find_last_of('/');
+            if (sl != std::string::npos) skyLbl = skyLbl.substr(sl + 1);
+            float bw = std::min(mw * 0.30f, 96.0f * density);
+            addBtn({box.x + pad, y, bw, 22 * density},
+                   skyTex.empty() ? "Sky Image" : "Change", Col::btn(), Col::text(), 8.0f * density, [this]() {
+                       if (auto *e = scene.findEnvironment(); e && callbacks.openTexturePicker) {
+                           callbacks.openTexturePicker(currentProjectName, e->id);
+                       }
+                   });
+            addBtn({box.x + pad + bw + 4 * density, y, 52 * density, 22 * density},
+                   "Clear", Col::btn(), Col::muted(), 7.8f * density, [this]() {
+                       if (auto *e = scene.findEnvironment()) {
+                           e->skyTexture.clear();
+                           e->skyTextureRotation = 0.0f;
+                           skyLoadedPath.clear();
+                           skyRgba.clear();
+                           skyW = skyH = 0;
+                           skyVersion++;
+                           skyVerts.clear();
+                           scene.saveToFile(currentProjectDir + "/scene.json");
+                           appendOutput("Sky texture cleared", Col::muted());
+                       }
+                   });
+            emitText(skyLbl, box.x + pad + bw + 60 * density, y + 5 * density, 7.6f * density,
+                     skyTex.empty() ? Col::muted() : Col::accent(),
+                     std::max(24.0f, mw - pad * 4 - bw - 62 * density));
+            y += 24 * density;
+            addBtn({box.x + pad, y, std::min(mw * 0.30f, 96.0f * density), 22 * density},
+                   "Rot: " + fmtNum(rot) + "\xC2\xB0", Col::btn(), Col::text(), 7.8f * density, [this]() {
+                       if (auto *e = scene.findEnvironment()) {
+                           e->skyTextureRotation = 0.0f;
+                           scene.saveToFile(currentProjectDir + "/scene.json");
+                       }
+                   });
+            addBtn({box.x + pad + std::min(mw * 0.30f, 96.0f * density) + 4 * density, y, 34 * density, 22 * density},
+                   "-15", Col::btn(), Col::text(), 7.8f * density, [this]() {
+                       if (auto *e = scene.findEnvironment()) {
+                           e->skyTextureRotation = std::fmod(e->skyTextureRotation + 345.0f, 360.0f);
+                           scene.saveToFile(currentProjectDir + "/scene.json");
+                       }
+                   });
+            addBtn({box.x + pad + std::min(mw * 0.30f, 96.0f * density) + 40 * density, y, 34 * density, 22 * density},
+                   "+15", Col::btn(), Col::text(), 7.8f * density, [this]() {
+                       if (auto *e = scene.findEnvironment()) {
+                           e->skyTextureRotation = std::fmod(e->skyTextureRotation + 15.0f, 360.0f);
+                           scene.saveToFile(currentProjectDir + "/scene.json");
+                       }
+                   });
+            emitText("Panorama 2:1 (equirect) - clouds, space, night sky", 
+                     box.x + pad + 80 * density, y + 5 * density, 7.2f * density, Col::muted(),
+                     std::max(20.0f, mw - pad * 2 - 82 * density));
+            y += 26 * density;
+        }
+
         // Row 3: Live HSV Color Wheel + Brightness bar + Gradient Preview & Hex input
         float areaH = (box.y + box.h - pad) - y;
         float barW = 20.0f * density;
@@ -3234,6 +3470,125 @@ void StudioApp::buildModal() {
                    }
                    circleSegments = next;
                });
+    } else if (modal == ModalKind::EXPORT) {
+        closeBtn("Export APK - Player Build");
+        auto slugify = [](const std::string &in) {
+            std::string out;
+            for (char ch : in) {
+                char c = (char)std::tolower((unsigned char)ch);
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out.push_back(c);
+                else if (!out.empty() && out.back() != '_') out.push_back('_');
+            }
+            while (!out.empty() && out.back() == '_') out.pop_back();
+            if (out.empty()) out = "game";
+            if (out[0] >= '0' && out[0] <= '9') out = "g_" + out;
+            return out;
+        };
+        if (exportSettings.appName.empty()) {
+            exportSettings.appName = currentProjectName.empty() ? "MyGame" : currentProjectName;
+        }
+        if (exportSettings.pkgId.empty()) {
+            exportSettings.pkgId = "com.obsidiancore.game." + slugify(exportSettings.appName);
+        }
+        exportSettingsInit = true;
+
+        auto row = [&](const std::string &label, const std::string &value,
+                       const std::string &hint, std::function<void()> cb) {
+            float lw = std::min(104.0f * density, mw * 0.30f);
+            emitText(label, box.x + pad, y + 6 * density, 8.2f * density, Col::muted(), lw);
+            Rect rv{box.x + pad + lw, y, mw - pad * 2 - lw, 24 * density};
+            addBtn(rv, value, Col::btnAct(), Col::text(), 8.2f * density, std::move(cb));
+            if (!hint.empty()) {
+                emitText(hint, box.x + pad + lw + 4 * density, y + 25 * density, 6.9f * density,
+                         Col::muted(), mw - pad * 2 - lw);
+                y += 11 * density;
+            }
+            y += 27 * density;
+        };
+
+        row("Application", exportSettings.appName, "", [this]() {
+            promptTitle = "Application Name";
+            promptValue = exportSettings.appName;
+            promptExtra = "EXPORT";
+            promptTargetKey = "ExpAppName";
+            modal = ModalKind::TEXT_PROMPT;
+        });
+        row("Package id", exportSettings.pkgId, "com.yourstudio.yourgame", [this]() {
+            promptTitle = "Package Id";
+            promptValue = exportSettings.pkgId;
+            promptExtra = "EXPORT";
+            promptTargetKey = "ExpPkgId";
+            modal = ModalKind::TEXT_PROMPT;
+        });
+        row("Version name", exportSettings.versionName, "", [this]() {
+            promptTitle = "Version Name (e.g. 1.0.0)";
+            promptValue = exportSettings.versionName;
+            promptExtra = "EXPORT";
+            promptTargetKey = "ExpVerName";
+            modal = ModalKind::TEXT_PROMPT;
+        });
+        row("Version code", std::to_string(exportSettings.versionCode), "", [this]() {
+            promptTitle = "Version Code (integer)";
+            promptValue = std::to_string(exportSettings.versionCode);
+            promptExtra = "EXPORT";
+            promptTargetKey = "ExpVerCode";
+            modal = ModalKind::TEXT_PROMPT;
+        });
+
+        std::string iconLbl = "Default studio icon";
+        if (!exportSettings.iconPath.empty()) {
+            iconLbl = exportSettings.iconPath;
+            auto sl = iconLbl.find_last_of('/');
+            if (sl != std::string::npos) iconLbl = iconLbl.substr(sl + 1);
+        }
+        row("App icon", iconLbl, "PNG/JPG, square is best", [this]() {
+            if (callbacks.pickAppIcon) callbacks.pickAppIcon();
+        });
+        if (!exportSettings.iconPath.empty()) {
+            addBtn({box.x + box.w - pad - 54 * density, y - 38 * density, 50 * density, 24 * density},
+                   "Reset", Col::btn(), Col::muted(), 7.6f * density, [this]() {
+                       exportSettings.iconPath.clear();
+                   });
+        }
+
+        row("Signing key", exportSettings.keyAlias.empty() ? "Studio release key" : exportSettings.keyAlias,
+            "empty alias = studio key, type a name to create a new one", [this]() {
+                promptTitle = "Signing Key Alias (empty = studio key)";
+                promptValue = exportSettings.keyAlias;
+                promptExtra = "EXPORT";
+                promptTargetKey = "ExpKeyAlias";
+                modal = ModalKind::TEXT_PROMPT;
+            });
+        if (!exportSettings.keyAlias.empty()) {
+            row("Key password", std::string(std::max<size_t>(8, exportSettings.keyPassword.size()), '*'), "",
+                [this]() {
+                    promptTitle = "Key Password";
+                    promptValue = exportSettings.keyPassword;
+                    promptExtra = "EXPORT";
+                    promptTargetKey = "ExpKeyPass";
+                    modal = ModalKind::TEXT_PROMPT;
+                });
+        }
+
+        float btnY = box.y + box.h - 32 * density;
+        float bw2 = (mw - pad * 3) * 0.62f;
+        addBtn({box.x + pad, btnY, bw2, 26 * density}, "Build APK", Col::btnAct(), Col::text(), 9.0f * density,
+               [this]() {
+                   std::string appName = exportSettings.appName.empty() ? currentProjectName : exportSettings.appName;
+                   std::string pkg = exportSettings.pkgId;
+                   if (pkg.empty()) pkg = "com.obsidiancore.game.game";
+                   modal = ModalKind::NONE;
+                   appendOutput("Building " + appName + " (" + pkg + " " + exportSettings.versionName + " +" +
+                                    std::to_string(exportSettings.versionCode) + ")...", Col::muted());
+                   if (callbacks.buildApk) {
+                       callbacks.buildApk(currentProjectName, appName, currentIs3D, pkg,
+                                          exportSettings.versionName, exportSettings.versionCode,
+                                          exportSettings.iconPath, exportSettings.keyAlias,
+                                          exportSettings.keyPassword);
+                   }
+               });
+        addBtn({box.x + pad + bw2 + pad, btnY, mw - pad * 2 - bw2 - pad, 26 * density}, "Cancel",
+               Col::btn(), Col::muted(), 8.6f * density, [this]() { modal = ModalKind::NONE; });
     } else if (modal == ModalKind::TEXT_PROMPT) {
         closeBtn(promptTitle);
         Rect rIn{box.x + pad, y, mw - pad * 2, 25 * density};
@@ -3323,13 +3678,6 @@ void StudioApp::buildModal() {
                 }
                 showAnimator = true;
                 modal = ModalKind::NONE;
-            } else if (promptTargetKey == "BuildApkAppName") {
-                std::string appName = promptValue.empty() ? currentProjectName : promptValue;
-                modal = ModalKind::NONE;
-                appendOutput("Compiling & building APK for '" + appName + "'...", Col::muted());
-                if (callbacks.buildApk) {
-                    callbacks.buildApk(currentProjectName, appName, currentIs3D);
-                }
             } else if (promptTargetKey == "HexColor") {
                 uint32_t parsed = 0;
                 if (parseHexColor(promptValue, parsed)) {
@@ -3344,7 +3692,66 @@ void StudioApp::buildModal() {
                 } else {
                     modal = (promptExtra == "SKY") ? ModalKind::SKY : ModalKind::COLOR;
                 }
+            } else if (promptTargetKey == "AnimFps") {
+                activeAnim.fps = std::clamp(std::atoi(promptValue.c_str()), 1, 240);
+                animTime = activeAnim.snap(animTime);
+                animSaveActive();
+                modal = ModalKind::NONE;
+            } else if (promptTargetKey == "AnimLen") {
+                activeAnim.length = std::clamp((float)std::atof(promptValue.c_str()), 0.1f, 600.0f);
+                animSaveActive();
+                modal = ModalKind::NONE;
+            } else if (promptTargetKey == "ExpAppName") {
+                if (!promptValue.empty()) {
+                    exportSettings.appName = promptValue;
+                    if (exportSettings.pkgId.empty() || exportSettings.pkgId.rfind("com.obsidiancore.game.", 0) == 0) {
+                        std::string out;
+                        for (char ch : promptValue) {
+                            char c = (char)std::tolower((unsigned char)ch);
+                            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out.push_back(c);
+                            else if (!out.empty() && out.back() != '_') out.push_back('_');
+                        }
+                        while (!out.empty() && out.back() == '_') out.pop_back();
+                        if (out.empty()) out = "game";
+                        if (out[0] >= '0' && out[0] <= '9') out = "g_" + out;
+                        exportSettings.pkgId = "com.obsidiancore.game." + out;
+                    }
+                }
+                modal = ModalKind::EXPORT;
+            } else if (promptTargetKey == "ExpPkgId") {
+                std::string clean;
+                for (char ch : promptValue) {
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '.' || ch == '_') {
+                        clean.push_back(ch);
+                    }
+                }
+                if (clean.size() > 4 && clean.find('.') != std::string::npos) exportSettings.pkgId = clean;
+                modal = ModalKind::EXPORT;
+            } else if (promptTargetKey == "ExpVerName") {
+                if (!promptValue.empty()) exportSettings.versionName = promptValue;
+                modal = ModalKind::EXPORT;
+            } else if (promptTargetKey == "ExpVerCode") {
+                int code = std::atoi(promptValue.c_str());
+                exportSettings.versionCode = std::clamp(code, 1, 2000000000);
+                modal = ModalKind::EXPORT;
+            } else if (promptTargetKey == "ExpKeyAlias") {
+                std::string clean;
+                for (char ch : promptValue) {
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+                        clean.push_back(ch);
+                    }
+                }
+                if (clean != exportSettings.keyAlias) exportSettings.keyPassword.clear();
+                exportSettings.keyAlias = clean;
+                modal = ModalKind::EXPORT;
+            } else if (promptTargetKey == "ExpKeyPass") {
+                exportSettings.keyPassword = promptValue;
+                modal = ModalKind::EXPORT;
             } else if (auto *n = selectedNode()) {
+                bool keysPose = (promptTargetKey == "Position" || promptTargetKey == "Size" || promptTargetKey == "Rotation");
+                if (keysPose) animPrimeTrack(*n);
                 float a, b, c;
                 if (promptTargetKey == "Rename" && !promptValue.empty()) n->name = promptValue;
                 else if (promptTargetKey == "Position" && parseVec3(promptValue, a, b, c)) { n->posX = a; n->posY = b; n->posZ = c; }
@@ -3360,6 +3767,7 @@ void StudioApp::buildModal() {
                 else if (promptTargetKey == "Energy") n->energy = std::max(0.0f, (float)std::atof(promptValue.c_str()));
                 else if (promptTargetKey == "ClockTime") n->clockTime = std::clamp((float)std::atof(promptValue.c_str()), 0.0f, 24.0f);
                 else if (promptTargetKey == "Text") n->text = promptValue;
+                if (keysPose) animAutoKeyFor(*n);
                 scene.saveToFile(currentProjectDir + "/scene.json");
                 modal = ModalKind::NONE;
             } else {
@@ -3423,6 +3831,7 @@ std::string StudioApp::raycastPart(float sx, float sy) {
 void StudioApp::applyGizmoDrag(float dx, float dy) {
     auto *n = selectedNode();
     if (!n || (!n->is3DNode() && !n->isGroup()) || dragAxis < 0) return;
+    animPrimeTrack(*n);
     float tipX = 0, tipY = 0, baseX = 0, baseY = 0;
     for (const auto &gt : gizmoTips) {
         if (gt.axis == dragAxis) { tipX = gt.sx; tipY = gt.sy; baseX = gt.bx; baseY = gt.by; break; }
@@ -3446,12 +3855,34 @@ void StudioApp::applyGizmoDrag(float dx, float dy) {
         else if (dragAxis == 1) n->rotY += deg;
         else n->rotZ += deg;
     }
+    // Scrub the playhead, drag the part, and the move becomes a keyframe right there.
+    animAutoKeyFor(*n);
 }
 
 void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const int *ids, const float *xs, const float *ys) {
     if (pointerCount <= 0) return;
     float x0 = xs[0], y0 = ys[0];
     int baseAct = action & 0xFF;
+
+    // Animation timeline scrubbing: press anywhere on the bar, drag to 1.14s, drag the
+    // part, and the key lands on that frame.
+    if (showAnimator && !showProjectsTab && modal == ModalKind::NONE && activeScript.empty() &&
+        rAnimTrack.w > 4.0f) {
+        int spi = (baseAct == 5 || baseAct == 6) ? std::max(0, std::min(pointerIndex, pointerCount - 1)) : 0;
+        auto scrubTo = [this](float px) {
+            float u = std::clamp((px - rAnimTrack.x) / std::max(1.0f, rAnimTrack.w), 0.0f, 1.0f);
+            animSetTime(u * animScrubMaxT);
+        };
+        if ((baseAct == 0 || baseAct == 5) && rAnimTrack.contains(xs[spi], ys[spi])) {
+            touchMode = 14;
+            scrubTo(xs[spi]);
+            return;
+        }
+        if (baseAct == 2 && touchMode == 14) { scrubTo(x0); return; }
+        if (baseAct == 1 && touchMode == 14) { scrubTo(xs[spi]); touchMode = 0; return; }
+        if (baseAct == 6 && touchMode == 14) { scrubTo(xs[spi]); return; }
+        if (baseAct == 3 && touchMode == 14) { touchMode = 0; return; }
+    }
 
     // Intercept top-right Close ('X') button (single-touch or multi-touch) before forwarding to game
     if (runningLua && !showProjectsTab && modal == ModalKind::NONE && activeScript.empty()) {
@@ -3484,17 +3915,38 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
         }
 
         if (g_obsidianProj) {
+            auto sentDown = [this](int id) {
+                return std::find(gamePointers.begin(), gamePointers.end(), id) != gamePointers.end();
+            };
+            auto mark = [this, &sentDown](int id) { if (!sentDown(id)) gamePointers.push_back(id); };
+            auto unmark = [this](int id) {
+                gamePointers.erase(std::remove(gamePointers.begin(), gamePointers.end(), id), gamePointers.end());
+            };
             if (baseAct == 2) {
                 for (int i = 0; i < pointerCount; ++i) {
                     if (ids[i] == closePointerId) continue;
                     if (rViewport.contains(xs[i], ys[i])) {
                         obsidian_project_touch(g_obsidianProj, ids[i], xs[i] - rViewport.x, ys[i] - rViewport.y, 1);
+                        mark(ids[i]);
                     }
                 }
+            } else if (baseAct == 3) {
+                // Cancel: release everything the game still believes is held down.
+                for (int id : gamePointers) {
+                    obsidian_project_touch(g_obsidianProj, id, -1.0f, -1.0f, 0);
+                }
+                gamePointers.clear();
             } else if (ids[pi] != closePointerId) {
-                if (rViewport.contains(xs[pi], ys[pi])) {
-                    int down = (baseAct == 0 || baseAct == 5) ? 1 : 0;
-                    obsidian_project_touch(g_obsidianProj, ids[pi], xs[pi] - rViewport.x, ys[pi] - rViewport.y, down);
+                bool isDown = (baseAct == 0 || baseAct == 5);
+                bool inside = rViewport.contains(xs[pi], ys[pi]);
+                // A finger that started inside the viewport and slides over the ribbon or
+                // the dock must still deliver its "up" - otherwise the Lua joystick keeps
+                // the stale touch and the player stops responding.
+                if (inside || sentDown(ids[pi])) {
+                    float gx = std::clamp(xs[pi] - rViewport.x, 0.0f, std::max(1.0f, rViewport.w));
+                    float gy = std::clamp(ys[pi] - rViewport.y, 0.0f, std::max(1.0f, rViewport.h));
+                    if (isDown) mark(ids[pi]); else unmark(ids[pi]);
+                    obsidian_project_touch(g_obsidianProj, ids[pi], gx, gy, isDown ? 1 : 0);
                 }
             }
         }

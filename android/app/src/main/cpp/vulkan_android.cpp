@@ -24,6 +24,8 @@
 namespace {
 constexpr uint32_t kFrames = 2;
 constexpr uint32_t kShadowSize = 1024;
+constexpr uint32_t kSkyTexW = 1024;
+constexpr uint32_t kSkyTexH = 512;
 
 struct Push3D {
     float mvp[16];
@@ -118,6 +120,16 @@ struct Renderer {
     VkImageView texAtlasView = VK_NULL_HANDLE;
     VkSampler texAtlasSampler = VK_NULL_HANDLE;
     DynBuffer texAtlasStage;
+
+    // Panorama sky: own image + descriptor set so the UI pipeline can sample it for
+    // the single sky draw call.
+    VkImage skyImg = VK_NULL_HANDLE;
+    VkDeviceMemory skyMem = VK_NULL_HANDLE;
+    VkImageView skyView = VK_NULL_HANDLE;
+    VkSampler skySampler = VK_NULL_HANDLE;
+    VkDescriptorSet skyDescSet = VK_NULL_HANDLE;
+    DynBuffer skyStage;
+    uint64_t uploadedSkyVersion = 0;
     uint64_t uploadedTexAtlasVersion = 0;
 } r;
 
@@ -457,6 +469,33 @@ void createAtlasTexture() {
     tiv.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     check(vkCreateImageView(r.device, &tiv, nullptr, &r.texAtlasView), "vkCreateImageView(texAtlas)");
     check(vkCreateSampler(r.device, &sc, nullptr, &r.texAtlasSampler), "vkCreateSampler(texAtlas)");
+
+    // Sky panorama: 1024x512 equirect, repeated along U so the seam wraps.
+    VkImageCreateInfo sii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    sii.imageType = VK_IMAGE_TYPE_2D;
+    sii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    sii.extent = {kSkyTexW, kSkyTexH, 1};
+    sii.mipLevels = 1; sii.arrayLayers = 1;
+    sii.samples = VK_SAMPLE_COUNT_1_BIT;
+    sii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    sii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    check(vkCreateImage(r.device, &sii, nullptr, &r.skyImg), "vkCreateImage(sky)");
+    VkMemoryRequirements smr{};
+    vkGetImageMemoryRequirements(r.device, r.skyImg, &smr);
+    VkMemoryAllocateInfo sai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, smr.size,
+                             findMemType(smr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
+    check(vkAllocateMemory(r.device, &sai, nullptr, &r.skyMem), "vkAllocateMemory(sky)");
+    check(vkBindImageMemory(r.device, r.skyImg, r.skyMem, 0), "vkBindImageMemory(sky)");
+    VkImageViewCreateInfo siv{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    siv.image = r.skyImg; siv.viewType = VK_IMAGE_VIEW_TYPE_2D; siv.format = VK_FORMAT_R8G8B8A8_UNORM;
+    siv.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    check(vkCreateImageView(r.device, &siv, nullptr, &r.skyView), "vkCreateImageView(sky)");
+    VkSamplerCreateInfo ssc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    ssc.magFilter = VK_FILTER_LINEAR; ssc.minFilter = VK_FILTER_LINEAR;
+    ssc.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    ssc.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    ssc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    check(vkCreateSampler(r.device, &ssc, nullptr, &r.skySampler), "vkCreateSampler(sky)");
 }
 
 void createPipelines() {
@@ -475,10 +514,10 @@ void createPipelines() {
     check(vkCreateDescriptorSetLayout(r.device, &dsl3, nullptr, &r.descLayout3D), "vkCreateDescriptorSetLayout(3D)");
 
     VkDescriptorPoolSize ps[2]{
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 + kFrames * 2},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 + kFrames * 2},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFrames}
     };
-    VkDescriptorPoolCreateInfo dpc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1 + kFrames, 2, ps};
+    VkDescriptorPoolCreateInfo dpc{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 2 + kFrames, 2, ps};
     check(vkCreateDescriptorPool(r.device, &dpc, nullptr, &r.descPool), "vkCreateDescriptorPool");
 
     VkDescriptorSetAllocateInfo dsa2{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, r.descPool, 1, &r.descLayout};
@@ -487,6 +526,13 @@ void createPipelines() {
     VkWriteDescriptorSet wds2{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, r.descSet, 0, 0, 1,
                             VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &dii, nullptr, nullptr};
     vkUpdateDescriptorSets(r.device, 1, &wds2, 0, nullptr);
+
+    VkDescriptorSetAllocateInfo dsaSky{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, r.descPool, 1, &r.descLayout};
+    check(vkAllocateDescriptorSets(r.device, &dsaSky, &r.skyDescSet), "vkAllocateDescriptorSets(sky)");
+    VkDescriptorImageInfo skyDii{r.skySampler, r.skyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet wdsSky{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, r.skyDescSet, 0, 0, 1,
+                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &skyDii, nullptr, nullptr};
+    vkUpdateDescriptorSets(r.device, 1, &wdsSky, 0, nullptr);
 
     for (auto &f : r.frames) {
         ensureDynBuffer(f.ubo3d, sizeof(SceneUbo), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -650,6 +696,11 @@ void destroy() {
     }
     destroyDynBuffer(r.atlasStage);
     destroyDynBuffer(r.texAtlasStage);
+    destroyDynBuffer(r.skyStage);
+    if (r.skySampler) vkDestroySampler(r.device, r.skySampler, nullptr);
+    if (r.skyView) vkDestroyImageView(r.device, r.skyView, nullptr);
+    if (r.skyImg) vkDestroyImage(r.device, r.skyImg, nullptr);
+    if (r.skyMem) vkFreeMemory(r.device, r.skyMem, nullptr);
     if (r.pipeShadow) vkDestroyPipeline(r.device, r.pipeShadow, nullptr);
     if (r.pipe3DMesh) vkDestroyPipeline(r.device, r.pipe3DMesh, nullptr);
     if (r.pipe3DLines) vkDestroyPipeline(r.device, r.pipe3DLines, nullptr);
@@ -759,6 +810,32 @@ void drawStudio(StudioApp *app, float density) {
         r.uploadedTexAtlasVersion = app->texAtlasVersion;
     }
 
+    if (app && !app->skyRgba.empty() && app->skyVersion != r.uploadedSkyVersion &&
+        app->skyW == (int)kSkyTexW && app->skyH == (int)kSkyTexH) {
+        VkDeviceSize bytes = app->skyRgba.size();
+        ensureDynBuffer(r.skyStage, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        std::memcpy(r.skyStage.mapped, app->skyRgba.data(), bytes);
+
+        VkImageMemoryBarrier toDst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+            0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, r.skyImg, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        vkCmdPipelineBarrier(f.cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &toDst);
+
+        VkBufferImageCopy reg{};
+        reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        reg.imageExtent = {kSkyTexW, kSkyTexH, 1};
+        vkCmdCopyBufferToImage(f.cmd, r.skyStage.buf, r.skyImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &reg);
+
+        VkImageMemoryBarrier toRead{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, r.skyImg, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        vkCmdPipelineBarrier(f.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &toRead);
+        r.uploadedSkyVersion = app->skyVersion;
+    }
+
     // Pack dynamic vertex buffers + UBO for 3D + 2D
     uint32_t offMesh = 0, offShadow = 0, offLine = 0, offOv = 0;
     uint32_t skyOffset = 0;
@@ -795,22 +872,13 @@ void drawStudio(StudioApp *app, float density) {
             }
         }
 
-        size_t cnt2D = 6; // sky quad
+        size_t cnt2D = app->skyVerts.size(); // sky (gradient or panorama grid)
         for (const auto &b : app->uiBatches) cnt2D += b.verts.size();
         ensureDynBuffer(f.vb2d, cnt2D * sizeof(UiVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
         auto *dst2 = static_cast<UiVertex *>(f.vb2d.mapped);
         size_t cur2 = 0;
 
-        float u = 1.5f / StudioFont::kAtlasSize;
-        uint32_t cTop = StudioFont::rgba((uint8_t)(app->skyTop[0] * 255), (uint8_t)(app->skyTop[1] * 255), (uint8_t)(app->skyTop[2] * 255));
-        uint32_t cBot = StudioFont::rgba((uint8_t)(app->skyBot[0] * 255), (uint8_t)(app->skyBot[1] * 255), (uint8_t)(app->skyBot[2] * 255));
-        Rect rv = app->rViewport;
-        dst2[cur2++] = {rv.x, rv.y, u, u, cTop};
-        dst2[cur2++] = {rv.x + rv.w, rv.y, u, u, cTop};
-        dst2[cur2++] = {rv.x + rv.w, rv.y + rv.h, u, u, cBot};
-        dst2[cur2++] = {rv.x, rv.y, u, u, cTop};
-        dst2[cur2++] = {rv.x + rv.w, rv.y + rv.h, u, u, cBot};
-        dst2[cur2++] = {rv.x, rv.y + rv.h, u, u, cBot};
+        for (const auto &sv : app->skyVerts) dst2[cur2++] = sv;
 
         batchOffsets.resize(app->uiBatches.size());
         for (size_t i = 0; i < app->uiBatches.size(); ++i) {
@@ -876,10 +944,11 @@ void drawStudio(StudioApp *app, float density) {
             setFullVp();
             vkCmdSetScissor(f.cmd, 0, 1, &vSc);
             vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipeUi2D);
-            vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r.layout2D, 0, 1, &r.descSet, 0, nullptr);
+            VkDescriptorSet skySet = (app->skyTextureActive && r.skyDescSet) ? r.skyDescSet : r.descSet;
+            vkCmdBindDescriptorSets(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r.layout2D, 0, 1, &skySet, 0, nullptr);
             vkCmdPushConstants(f.cmd, r.layout2D, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Push2D), &p2);
             vkCmdBindVertexBuffers(f.cmd, 0, 1, &f.vb2d.buf, &zero);
-            vkCmdDraw(f.cmd, 6, 1, skyOffset, 0);
+            if (!app->skyVerts.empty()) vkCmdDraw(f.cmd, (uint32_t)app->skyVerts.size(), 1, skyOffset, 0);
 
             VkViewport vp3{(float)vx, (float)vy, (float)vw, (float)vh, 0.0f, 1.0f};
             vkCmdSetViewport(f.cmd, 0, 1, &vp3);

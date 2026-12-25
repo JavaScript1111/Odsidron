@@ -69,6 +69,9 @@ struct SceneNode {
     std::string skyPreset = "Day";
     uint32_t skyTopColor = 0xFF1E6EC4;
     uint32_t skyBotColor = 0xFF8CC4F2;
+    std::string skyTexture;            // equirect panorama in assets/, empty = gradient sky
+    float skyTextureRotation = 0.0f;   // degrees, rotates the panorama
+    float skyTextureMix = 1.0f;        // 0 = gradient only, 1 = full texture
     std::string texturePath;
     std::string modelPath;
     int modelAnimIndex = 0;
@@ -306,6 +309,7 @@ inline void animSampleFrames(const std::vector<AnimKeyframe> &frames, bool loop,
 struct AnimClip {
     std::string name = "anim";
     bool loop = true;
+    int fps = 30;
     std::vector<AnimKeyframe> frames;
 
     float duration() const {
@@ -327,6 +331,7 @@ struct AnimClip {
         std::ostringstream os;
         os << "{\"name\":" << MiniJson::esc(name)
            << ",\"loop\":" << (loop ? "true" : "false")
+           << ",\"fps\":" << std::clamp(fps, 1, 240)
            << ",\"duration\":" << duration()
            << ",\"keyframes\":[";
         for (size_t i = 0; i < frames.size(); ++i) {
@@ -357,6 +362,7 @@ struct AnimClip {
         out = AnimClip{};
         out.name = j.s("name", "anim");
         out.loop = j.bl("loop", true);
+        out.fps = std::clamp((int)j.d("fps", 30.0), 1, 240);
         if (const JsonVal *kf = j.get("keyframes"); kf && kf->type == JsonVal::J_ARR) {
             for (const auto &it : kf->arr) {
                 AnimKeyframe k;
@@ -451,8 +457,14 @@ struct AnimTrack {
 struct AnimDoc {
     std::string name = "anim";
     bool loop = true;
+    int fps = 30;          // frame rate the timeline is quantised to
     std::vector<AnimTrack> tracks;
     float length = 0.0f;   // editor-controlled minimum duration (timeline length)
+
+    float frameStep() const { return 1.0f / (float)std::clamp(fps, 1, 240); }
+    // Snap a scrub position / captured key onto the clip frame grid.
+    float snap(float t) const { return std::max(0.0f, std::round(t / frameStep()) * frameStep()); }
+    int frameCount() const { return (int)std::lround(duration() * (float)std::max(1, fps)); }
 
     float duration() const {
         float d = length;
@@ -501,6 +513,7 @@ struct AnimDoc {
         std::ostringstream os;
         os << "{\"name\":" << MiniJson::esc(name)
            << ",\"loop\":" << (loop ? "true" : "false")
+           << ",\"fps\":" << std::clamp(fps, 1, 240)
            << ",\"length\":" << duration()
            << ",\"tracks\":[";
         for (size_t i = 0; i < tracks.size(); ++i) {
@@ -524,6 +537,7 @@ struct AnimDoc {
         out = AnimDoc{};
         out.name = j.s("name", "anim");
         out.loop = j.bl("loop", true);
+        out.fps = std::clamp((int)j.d("fps", 30.0), 1, 240);
         out.length = std::max(0.0f, (float)j.d("length", 0.0));
 
         auto readKeys = [](const JsonVal &arr, AnimTrack &tr) {
@@ -1104,6 +1118,9 @@ private:
            << ",\"skyPreset\":" << MiniJson::esc(n.skyPreset)
            << ",\"skyTopColor\":" << (int32_t)n.skyTopColor
            << ",\"skyBotColor\":" << (int32_t)n.skyBotColor
+           << ",\"skyTexture\":" << MiniJson::esc(n.skyTexture)
+           << ",\"skyTextureRotation\":" << n.skyTextureRotation
+           << ",\"skyTextureMix\":" << n.skyTextureMix
            << ",\"texturePath\":" << MiniJson::esc(n.texturePath)
            << ",\"modelPath\":" << MiniJson::esc(n.modelPath)
            << ",\"modelAnimIndex\":" << n.modelAnimIndex
@@ -1149,6 +1166,9 @@ private:
         n.skyPreset = j.s("skyPreset", "Day");
         n.skyTopColor = (uint32_t)(int64_t)j.d("skyTopColor", (double)(int32_t)0xFF1E6EC4);
         n.skyBotColor = (uint32_t)(int64_t)j.d("skyBotColor", (double)(int32_t)0xFF8CC4F2);
+        n.skyTexture = j.s("skyTexture", "");
+        n.skyTextureRotation = (float)j.d("skyTextureRotation", 0.0);
+        n.skyTextureMix = std::clamp((float)j.d("skyTextureMix", 1.0), 0.0f, 1.0f);
         n.texturePath = j.s("texturePath", "");
         n.modelPath = j.s("modelPath", "");
         n.modelAnimIndex = (int)j.d("modelAnimIndex", 0);

@@ -78,6 +78,11 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
             if (uri != null) importNodeModel(uri);
         });
 
+    private final ActivityResultLauncher<String[]> iconPicker =
+        registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+            if (uri != null) importAppIcon(uri);
+        });
+
     @SuppressWarnings("deprecation")
     private void hideSystemBars() {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -322,20 +327,57 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     }
 
     @SuppressWarnings("unused")
-    public void nativeCbBuildApk(String projectName, String appName, boolean is3D) {
+    public void nativeCbOpenIconPicker() {
+        runOnUiThread(() -> iconPicker.launch(new String[]{"image/*"}));
+    }
+
+    private void importAppIcon(Uri uri) {
+        try {
+            File dir = new File(getFilesDir(), "icons");
+            if (!dir.exists()) dir.mkdirs();
+            String mime = getContentResolver().getType(uri);
+            String ext = (mime != null && (mime.contains("jpeg") || mime.contains("jpg"))) ? ".jpg" : ".png";
+            File dst = new File(dir, "icon_" + System.currentTimeMillis() + ext);
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 OutputStream out = new FileOutputStream(dst)) {
+                if (in == null) return;
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            nativeStudioSetAppIcon(dst.getAbsolutePath());
+        } catch (Exception e) {
+            Toast.makeText(this, "Icon not imported: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @SuppressWarnings("unused")
+    public void nativeCbBuildApk(String projectName, String appName, boolean is3D, String pkgId,
+                                 String versionName, int versionCode, String iconPath,
+                                 String keyAlias, String keyPass) {
         new Thread(() -> {
             try {
                 File projDir = new File(store.root, projectName);
                 String safeName = (appName != null && !appName.trim().isEmpty() ? appName.trim() : projectName)
                     .replaceAll("[^a-zA-Z0-9._-]", "_");
                 if (safeName.isEmpty()) safeName = "ObsidianGame";
-                File outApk = new File(new File(getFilesDir(), "exports"), safeName + ".apk");
+                File outApk = new File(new File(getFilesDir(), "exports"),
+                    safeName + "-" + versionCode + ".apk");
+                ApkBuilder.BuildOptions opts = new ApkBuilder.BuildOptions();
+                opts.appName = appName;
+                opts.packageId = pkgId;
+                opts.versionName = versionName;
+                opts.versionCode = versionCode;
+                opts.iconPath = iconPath;
+                opts.keyAlias = keyAlias;
+                opts.keyPassword = keyPass;
                 ApkBuilder.BuildResult res = ApkBuilder.buildFromApp(
-                    MainActivity.this, projDir, projectName, appName, is3D, outApk);
+                    MainActivity.this, projDir, projectName, is3D, outApk, opts);
                 double mb = res.apkFile.length() / (1024.0 * 1024.0);
                 String msg = String.format(Locale.US,
-                    "APK ready: %s (%.2f MB, %d scripts compiled, %d files)",
-                    res.apkFile.getName(), mb, res.compiledScripts, res.totalFiles);
+                    "APK ready: %s (%.2f MB, %d scripts compiled, %d files, %s +%d)",
+                    res.apkFile.getName(), mb, res.compiledScripts, res.totalFiles,
+                    versionName, versionCode);
                 nativeStudioApkResult(true, msg);
                 runOnUiThread(() -> showApkBuiltDialog(res, appName));
             } catch (Exception e) {
@@ -598,6 +640,7 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     private static native void nativeStudioKeyCode(int keyCode);
     private static native void nativeStudioSetCustomFont(String path);
     private static native void nativeStudioApplyTexture(String nodeId, String relPath);
+    private static native void nativeStudioSetAppIcon(String absPath);
     private static native void nativeStudioApplyModel(String nodeId, String relPath);
     private static native void nativeStudioApkResult(boolean ok, String msg);
     private static native void nativeStudioDestroy();

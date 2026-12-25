@@ -22,9 +22,14 @@ public final class VerifyApkBuilder {
             fos.write("{\"is3D\":true,\"nodes\":[]}".getBytes(StandardCharsets.UTF_8));
         }
 
+        ApkBuilder.BuildOptions opts = new ApkBuilder.BuildOptions();
+        opts.appName = "Space Demo";
+        opts.versionName = "3.2.1";
+        opts.versionCode = 42;
+
         ApkBuilder.SigningIdentity id = ApkBuilder.generateIdentity();
         ApkBuilder.BuildResult res = ApkBuilder.build(
-            baseApk, tmpProj, "SpaceDemo", "Space Demo", true, outApk, id, false);
+            baseApk, tmpProj, "SpaceDemo", true, outApk, id, false, opts);
 
         System.out.println("Built standalone APK: " + res.apkFile.getAbsolutePath()
             + " pkg=" + res.packageId

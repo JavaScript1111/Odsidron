@@ -226,7 +226,7 @@ final class ProjectStore {
     }
 
     private static String defaultFloatAnimJson() {
-        return "{\"name\":\"float\",\"loop\":true,\"duration\":2.0,\"keyframes\":[" +
+        return "{\"name\":\"float\",\"loop\":true,\"fps\":30,\"duration\":2.0,\"keyframes\":[" +
             "{\"t\":0.0,\"px\":8.0,\"py\":3.0,\"pz\":-8.0,\"rx\":0.0,\"ry\":0.0,\"rz\":0.0,\"sx\":2.2,\"sy\":2.2,\"sz\":2.2}," +
             "{\"t\":1.0,\"px\":8.0,\"py\":5.8,\"pz\":-8.0,\"rx\":15.0,\"ry\":180.0,\"rz\":0.0,\"sx\":2.5,\"sy\":2.5,\"sz\":2.5}," +
             "{\"t\":2.0,\"px\":8.0,\"py\":3.0,\"pz\":-8.0,\"rx\":0.0,\"ry\":360.0,\"rz\":0.0,\"sx\":2.2,\"sy\":2.2,\"sz\":2.2}" +
@@ -234,48 +234,43 @@ final class ProjectStore {
     }
 
     private static String defaultSpinAnimJson() {
-        return "{\"name\":\"spin\",\"loop\":true,\"duration\":2.4,\"keyframes\":[" +
+        return "{\"name\":\"spin\",\"loop\":true,\"fps\":30,\"duration\":2.4,\"keyframes\":[" +
             "{\"t\":0.0,\"px\":0.0,\"py\":2.5,\"pz\":-5.0,\"rx\":0.0,\"ry\":0.0,\"rz\":0.0,\"sx\":2.0,\"sy\":2.0,\"sz\":2.0}," +
             "{\"t\":1.2,\"px\":0.0,\"py\":4.0,\"pz\":-5.0,\"rx\":0.0,\"ry\":180.0,\"rz\":0.0,\"sx\":2.4,\"sy\":2.4,\"sz\":2.4}," +
             "{\"t\":2.4,\"px\":0.0,\"py\":2.5,\"pz\":-5.0,\"rx\":0.0,\"ry\":360.0,\"rz\":0.0,\"sx\":2.0,\"sy\":2.0,\"sz\":2.0}" +
             "]}";
     }
 
+    // Every new 3D project is the playable template: ground, player, joystick controller,
+    // demo animation. (Before, "New 3D" produced a scene with no character at all, which is
+    // why a freshly created project ignored the joystick.)
     File create3DProject(String requested) throws IOException {
-        String name = safeName(requested, "3D World");
-        File project = unique(root, name);
-        if (!new File(project, "scripts").mkdirs() || !new File(project, "assets").mkdirs() || !new File(project, "animations").mkdirs()) {
-            throw new IOException("Cannot create project folders");
-        }
-        write(new File(project, "main.obs"),
-            "-- " + name + " (Obsidian Core 3D Engine)\n" +
-            "json = require('json')\n" +
-            "sdk = require('scripts.obsidian_sdk')\n" +
-            "scene = sdk.Scene()\n" +
-            "world = scene:GetNode('World3D')\n\n" +
-            "sdk.load_scene('scene.json', world)\n" +
-            "require('scripts.game')\n\n" +
-            "func update(float dt):\n" +
-            "    scene:step(dt)\n");
-        write(new File(project, "scripts/game.obs"),
-            "-- Scene Logic (write your own camera, physics, and touch controls)\n" +
-            "print('3D World ready. Nodes: ' .. tostring(#world:GetChildren()))\n" +
-            "elapsed = 0.0\n\n" +
-            "func on_update(float dt):\n" +
-            "    elapsed += dt\n" +
-            "    cube = world:FindFirstChild('DemoCube')\n" +
-            "    if cube:\n" +
-            "        cube.Rotation = Vector3.new(0, elapsed * 40.0, 0)\n\n" +
-            "scene.OnUpdate:Connect(on_update)\n");
-        write(new File(project, "scripts/obsidian_sdk.obs"), obsidianSdkCode());
-        write(new File(project, "animations/spin.anim.json"), defaultSpinAnimJson());
-        write(new File(project, "animations/float.anim.json"), defaultFloatAnimJson());
-        write(new File(project, "scene.json"), "{}\n");
-        return project;
+        return create3DScratchProject(requested);
+    }
+
+    private static String playableSceneJson() {
+        return "{\"nextId\":30,\"root\":{\"id\":\"n0\",\"name\":\"SceneTree\",\"className\":\"SceneTree\",\"expanded\":true,\"children\":[" +
+            "{\"id\":\"n1\",\"name\":\"World3D\",\"className\":\"World3D\",\"expanded\":true,\"children\":[" +
+            "{\"id\":\"n2\",\"name\":\"Ground\",\"className\":\"Box\",\"posX\":0,\"posY\":-1,\"posZ\":0,\"sizeX\":80,\"sizeY\":2,\"sizeZ\":80,\"color\":-12169648,\"material\":\"SmoothPlastic\",\"staticBody\":true,\"collidable\":true,\"castShadow\":false,\"children\":[]}," +
+            "{\"id\":\"n3\",\"name\":\"Player\",\"className\":\"Box\",\"posX\":0,\"posY\":1.5,\"posZ\":0,\"sizeX\":1.8,\"sizeY\":3,\"sizeZ\":1.8,\"color\":-13058052,\"material\":\"Plastic\",\"staticBody\":false,\"collidable\":true,\"castShadow\":true,\"children\":[]}," +
+            "{\"id\":\"n10\",\"name\":\"Step1\",\"className\":\"Box\",\"posX\":-5,\"posY\":0.8,\"posZ\":-7,\"sizeX\":5,\"sizeY\":1.6,\"sizeZ\":5,\"color\":-14513374,\"material\":\"Plastic\",\"staticBody\":true,\"collidable\":true,\"castShadow\":true,\"children\":[]}," +
+            "{\"id\":\"n11\",\"name\":\"Step2\",\"className\":\"Box\",\"posX\":0,\"posY\":2.0,\"posZ\":-13,\"sizeX\":5,\"sizeY\":4.0,\"sizeZ\":5,\"color\":-402759,\"material\":\"Plastic\",\"staticBody\":true,\"collidable\":true,\"castShadow\":true,\"children\":[]}," +
+            "{\"id\":\"n12\",\"name\":\"GoalPlatform\",\"className\":\"Box\",\"posX\":6,\"posY\":3.2,\"posZ\":-18,\"sizeX\":6,\"sizeY\":6.4,\"sizeZ\":6,\"color\":-5738985,\"material\":\"Plastic\",\"staticBody\":true,\"collidable\":true,\"castShadow\":true,\"children\":[]}," +
+            "{\"id\":\"n13\",\"name\":\"AnimCube\",\"className\":\"Box\",\"posX\":8,\"posY\":3.0,\"posZ\":-8,\"sizeX\":2.2,\"sizeY\":2.2,\"sizeZ\":2.2,\"color\":-190707,\"material\":\"Neon\",\"staticBody\":true,\"collidable\":false,\"castShadow\":true,\"animPath\":\"animations/float.anim.json\",\"animAutoPlay\":true,\"animLoop\":true,\"children\":[]}," +
+            "{\"id\":\"n4\",\"name\":\"Camera3D\",\"className\":\"Camera3D\",\"posX\":0,\"posY\":7,\"posZ\":12,\"rotX\":-18,\"fov\":60,\"children\":[]}," +
+            "{\"id\":\"n5\",\"name\":\"DirectionalLight3D\",\"className\":\"DirectionalLight3D\",\"posX\":10,\"posY\":18,\"posZ\":10,\"energy\":1.2,\"children\":[]}" +
+            "]}," +
+            "{\"id\":\"n6\",\"name\":\"Scripts\",\"className\":\"Scripts\",\"expanded\":true,\"children\":[" +
+            "{\"id\":\"n7\",\"name\":\"PlayerScript\",\"className\":\"Script\",\"scriptPath\":\"scripts/player.obs\",\"children\":[]}," +
+            "{\"id\":\"n14\",\"name\":\"MainScript\",\"className\":\"Script\",\"scriptPath\":\"main.obs\",\"children\":[]}" +
+            "]}," +
+            "{\"id\":\"n8\",\"name\":\"Environment\",\"className\":\"Environment\",\"expanded\":false,\"clockTime\":14,\"children\":[]}," +
+            "{\"id\":\"n9\",\"name\":\"HUD\",\"className\":\"HUD\",\"expanded\":false,\"children\":[]}" +
+            "]}}\n";
     }
 
     private static String playerScriptObs() {
-        return "-- Player Character Controller (Obsidronium) _joy_ver3\n" +
+        return "-- Player Character Controller (Obsidronium) _joy_ver4\n" +
             "-- Left joystick = Move | Right button = Jump | Right drag = Rotate Camera\n" +
             "player = world:FindFirstChild('Player')\n" +
             "cam = world:FindFirstChild('Camera3D')\n" +
@@ -339,7 +334,7 @@ final class ProjectStore {
             "                cam_tid = -1\n" +
             "        return\n" +
             "    if down:\n" +
-            "        if move_tid == -1:\n" +
+            "        if move_tid == -1 or (move_tid ~= id and d_joy <= jr * 1.45):\n" +
             "            move_tid = id\n" +
             "            if d_joy <= jr * 1.45:\n" +
             "                joy_ox = jx\n" +
@@ -363,6 +358,12 @@ final class ProjectStore {
             "            move_tid = -1\n" +
             "            move_x = 0.0\n" +
             "            move_z = 0.0\n\n" +
+            "func release_controls():\n" +
+            "    move_tid = -1\n" +
+            "    jump_tid = -1\n" +
+            "    cam_tid = -1\n" +
+            "    move_x = 0.0\n" +
+            "    move_z = 0.0\n\n" +
             "func on_update(float dt):\n" +
             "    if not player:\n" +
             "        return\n" +
@@ -473,25 +474,7 @@ final class ProjectStore {
         write(new File(project, "scripts/obsidian_sdk.obs"), obsidianSdkCode());
         write(new File(project, "animations/float.anim.json"), defaultFloatAnimJson());
         write(new File(project, "animations/spin.anim.json"), defaultSpinAnimJson());
-        write(new File(project, "scene.json"),
-            "{\"nextId\":30,\"root\":{\"id\":\"n0\",\"name\":\"SceneTree\",\"className\":\"SceneTree\",\"expanded\":true,\"children\":[" +
-            "{\"id\":\"n1\",\"name\":\"World3D\",\"className\":\"World3D\",\"expanded\":true,\"children\":[" +
-            "{\"id\":\"n2\",\"name\":\"Ground\",\"className\":\"Box\",\"posX\":0,\"posY\":-1,\"posZ\":0,\"sizeX\":80,\"sizeY\":2,\"sizeZ\":80,\"color\":-12169648,\"material\":\"SmoothPlastic\",\"staticBody\":true,\"collidable\":true,\"castShadow\":false,\"children\":[]}," +
-            "{\"id\":\"n3\",\"name\":\"Player\",\"className\":\"Box\",\"posX\":0,\"posY\":1.5,\"posZ\":0,\"sizeX\":1.8,\"sizeY\":3,\"sizeZ\":1.8,\"color\":-13058052,\"material\":\"Plastic\",\"staticBody\":false,\"collidable\":true,\"castShadow\":true,\"children\":[]}," +
-            "{\"id\":\"n10\",\"name\":\"Step1\",\"className\":\"Box\",\"posX\":-5,\"posY\":0.8,\"posZ\":-7,\"sizeX\":5,\"sizeY\":1.6,\"sizeZ\":5,\"color\":-14513374,\"material\":\"Plastic\",\"staticBody\":true,\"collidable\":true,\"castShadow\":true,\"children\":[]}," +
-            "{\"id\":\"n11\",\"name\":\"Step2\",\"className\":\"Box\",\"posX\":0,\"posY\":2.0,\"posZ\":-13,\"sizeX\":5,\"sizeY\":4.0,\"sizeZ\":5,\"color\":-402759,\"material\":\"Plastic\",\"staticBody\":true,\"collidable\":true,\"castShadow\":true,\"children\":[]}," +
-            "{\"id\":\"n12\",\"name\":\"GoalPlatform\",\"className\":\"Box\",\"posX\":6,\"posY\":3.2,\"posZ\":-18,\"sizeX\":6,\"sizeY\":6.4,\"sizeZ\":6,\"color\":-5738985,\"material\":\"Plastic\",\"staticBody\":true,\"collidable\":true,\"castShadow\":true,\"children\":[]}," +
-            "{\"id\":\"n13\",\"name\":\"AnimCube\",\"className\":\"Box\",\"posX\":8,\"posY\":3.0,\"posZ\":-8,\"sizeX\":2.2,\"sizeY\":2.2,\"sizeZ\":2.2,\"color\":-190707,\"material\":\"Neon\",\"staticBody\":true,\"collidable\":false,\"castShadow\":true,\"animPath\":\"animations/float.anim.json\",\"animAutoPlay\":true,\"animLoop\":true,\"children\":[]}," +
-            "{\"id\":\"n4\",\"name\":\"Camera3D\",\"className\":\"Camera3D\",\"posX\":0,\"posY\":7,\"posZ\":12,\"rotX\":-18,\"fov\":60,\"children\":[]}," +
-            "{\"id\":\"n5\",\"name\":\"DirectionalLight3D\",\"className\":\"DirectionalLight3D\",\"posX\":10,\"posY\":18,\"posZ\":10,\"energy\":1.2,\"children\":[]}" +
-            "]}," +
-            "{\"id\":\"n6\",\"name\":\"Scripts\",\"className\":\"Scripts\",\"expanded\":true,\"children\":[" +
-            "{\"id\":\"n7\",\"name\":\"PlayerScript\",\"className\":\"Script\",\"scriptPath\":\"scripts/player.obs\",\"children\":[]}," +
-            "{\"id\":\"n14\",\"name\":\"MainScript\",\"className\":\"Script\",\"scriptPath\":\"main.obs\",\"children\":[]}" +
-            "]}," +
-            "{\"id\":\"n8\",\"name\":\"Environment\",\"className\":\"Environment\",\"expanded\":false,\"clockTime\":14,\"children\":[]}," +
-            "{\"id\":\"n9\",\"name\":\"HUD\",\"className\":\"HUD\",\"expanded\":false,\"children\":[]}" +
-            "]}}\n");
+        write(new File(project, "scene.json"), playableSceneJson());
         return project;
     }
 
@@ -519,7 +502,7 @@ final class ProjectStore {
                 if (pf.isFile()) {
                     try {
                         String p = read(pf);
-                        if (p.contains("Player Character Controller") && !p.contains("_joy_ver3")) {
+                        if (p.contains("Player Character Controller") && !p.contains("_joy_ver4")) {
                             write(pf, playerScriptObs());
                         }
                     } catch (IOException ignored) {
@@ -527,6 +510,36 @@ final class ProjectStore {
                 }
             }
             if (is3DProject(project)) {
+                // Projects generated by the old "New 3D" template have a scene with no
+                // character and no player script, so the joystick never moved anything.
+                // They are rewritten to the playable template (custom scenes are untouched).
+                try {
+                    File sceneFile = new File(project, "scene.json");
+                    File mainFile = new File(project, "main.obs");
+                    File playerFile = new File(project, "scripts/player.obs");
+                    if (sceneFile.isFile() && mainFile.isFile() && !playerFile.exists()) {
+                        String sceneJson = read(sceneFile).trim();
+                        String mainSrc = read(mainFile);
+                        boolean emptyScene = !sceneJson.contains("\"Player\"") &&
+                            (sceneJson.isEmpty() || sceneJson.equals("{}") || !sceneJson.contains("World3D"));
+                        boolean generatedMain = mainSrc.contains("(Obsidian Core 3D Engine)");
+                        if (emptyScene && generatedMain) {
+                            write(sceneFile, playableSceneJson());
+                            write(playerFile, playerScriptObs());
+                            write(mainFile,
+                                "-- " + project.getName() + " (3D Game with Joystick + Animations)\n" +
+                                "json = require('json')\n" +
+                                "sdk = require('scripts.obsidian_sdk')\n" +
+                                "scene = sdk.Scene()\n" +
+                                "world = scene:GetNode('World3D')\n\n" +
+                                "sdk.load_scene('scene.json', world)\n" +
+                                "require('scripts.player')\n\n" +
+                                "func update(float dt):\n" +
+                                "    scene:step(dt)\n");
+                        }
+                    }
+                } catch (IOException ignored) {
+                }
                 File animDir = new File(project, "animations");
                 if (!animDir.exists()) {
                     try {

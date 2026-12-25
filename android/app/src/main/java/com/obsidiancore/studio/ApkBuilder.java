@@ -50,6 +50,17 @@ final class ApkBuilder {
 
     static native String nativeCompileCheckObs(String source, String filename);
 
+    // Everything the export sheet lets the user configure.
+    static final class BuildOptions {
+        String appName;
+        String packageId;
+        String versionName = "1.0.0";
+        int versionCode = 1;
+        String iconPath;      // absolute path of a PNG/JPG chosen by the user
+        String keyAlias;      // empty -> the studio release identity
+        String keyPassword;   // used when keyAlias is set (PKCS12 keystore)
+    }
+
     static String makePackageId(String appName, String projectName) {
         String base = (appName != null && !appName.trim().isEmpty()) ? appName : projectName;
         if (base == null) base = "game";
@@ -68,22 +79,40 @@ final class ApkBuilder {
     }
 
     static BuildResult buildFromApp(Context ctx, File projectDir, String projectName,
-                                    String appName, boolean is3D, File outApk) throws Exception {
+                                    boolean is3D, File outApk, BuildOptions opts) throws Exception {
+        if (opts == null) opts = new BuildOptions();
         String sourceApk = ctx.getApplicationInfo().sourceDir;
         File keyDir = new File(ctx.getFilesDir(), "signing");
         if (!keyDir.exists()) keyDir.mkdirs();
-        SigningIdentity id = loadOrCreateIdentity(new File(keyDir, "obsidron_key.pk8"),
-                                                  new File(keyDir, "obsidron_cert.der"));
-        return build(new File(sourceApk), projectDir, projectName, appName, is3D, outApk, id, true);
+        SigningIdentity id;
+        if (opts.keyAlias != null && !opts.keyAlias.trim().isEmpty()) {
+            id = loadOrCreateKeystore(keyDir, opts.keyAlias.trim(), opts.keyPassword);
+        } else {
+            id = loadOrCreateIdentity(new File(keyDir, "obsidron_key.pk8"),
+                                      new File(keyDir, "obsidron_cert.der"));
+        }
+        return build(new File(sourceApk), projectDir, projectName, is3D, outApk, id, true, opts);
     }
 
     static BuildResult build(File baseApkFile, File projectDir, String projectName, String appName,
                              boolean is3D, File outApk, SigningIdentity id, boolean runNativeCompileCheck) throws Exception {
+        BuildOptions opts = new BuildOptions();
+        opts.appName = appName;
+        return build(baseApkFile, projectDir, projectName, is3D, outApk, id, runNativeCompileCheck, opts);
+    }
+
+    static BuildResult build(File baseApkFile, File projectDir, String projectName, boolean is3D, File outApk,
+                             SigningIdentity id, boolean runNativeCompileCheck, BuildOptions opts) throws Exception {
         if (projectDir == null || !projectDir.isDirectory()) {
             throw new IOException("Project directory not found");
         }
-        String safeAppName = (appName == null || appName.trim().isEmpty()) ? projectName : appName.trim();
-        String pkgId = makePackageId(safeAppName, projectName);
+        if (opts == null) opts = new BuildOptions();
+        String safeAppName = (opts.appName == null || opts.appName.trim().isEmpty()) ? projectName : opts.appName.trim();
+        String pkgId = (opts.packageId == null || opts.packageId.trim().isEmpty())
+            ? makePackageId(safeAppName, projectName) : opts.packageId.trim();
+        String versionName = (opts.versionName == null || opts.versionName.trim().isEmpty())
+            ? "1.0.0" : opts.versionName.trim();
+        int versionCode = Math.max(1, opts.versionCode);
 
         // 1. Collect project files and compile-check every .obs/.lua script
         List<File> projFiles = new ArrayList<>();
@@ -119,7 +148,10 @@ final class ApkBuilder {
 
                 byte[] data = readAll(baseZip.getInputStream(ze));
                 if (name.equals("AndroidManifest.xml")) {
-                    data = patchManifestAxml(data, pkgId, safeAppName);
+                    data = patchManifestAxml(data, pkgId, safeAppName, versionName, versionCode);
+                } else if (opts.iconPath != null && !opts.iconPath.trim().isEmpty() && isLauncherIconEntry(name)) {
+                    byte[] icon = IconBuilder.png(new File(opts.iconPath.trim()));
+                    if (icon != null) data = icon;
                 }
                 int align = 0;
                 boolean stored = false;
@@ -144,6 +176,8 @@ final class ApkBuilder {
         meta.append("  \"projectName\": ").append(jsonEscape(projectName)).append(",\n");
         meta.append("  \"appName\": ").append(jsonEscape(safeAppName)).append(",\n");
         meta.append("  \"packageId\": ").append(jsonEscape(pkgId)).append(",\n");
+        meta.append("  \"versionName\": ").append(jsonEscape(versionName)).append(",\n");
+        meta.append("  \"versionCode\": ").append(versionCode).append(",\n");
         meta.append("  \"is3D\": ").append(is3D).append(",\n");
         meta.append("  \"buildId\": ").append(jsonEscape(buildId)).append(",\n");
         meta.append("  \"scripts\": [");
@@ -184,6 +218,14 @@ final class ApkBuilder {
     // AXML (Binary AndroidManifest.xml) StringPool Patcher
     // -------------------------------------------------------------------------
     static byte[] patchManifestAxml(byte[] axml, String newPkgId, String newAppName) throws IOException {
+        return patchManifestAxml(axml, newPkgId, newAppName, null, 0);
+    }
+
+    // Rewrites package id / label and, when asked, android:versionName (a string in the
+    // pool) + android:versionCode (a typed int attribute of <manifest>). The pool is
+    // rebuilt from scratch, so the new version name may be any length.
+    static byte[] patchManifestAxml(byte[] axml, String newPkgId, String newAppName,
+                                    String versionName, int versionCode) throws IOException {
         if (axml.length < 36) throw new IOException("Invalid AXML manifest");
         ByteBuffer bb = ByteBuffer.wrap(axml).order(ByteOrder.LITTLE_ENDIAN);
         int docType = bb.getShort(0) & 0xFFFF;
@@ -215,8 +257,57 @@ final class ApkBuilder {
             strings[i] = isUtf8 ? decodeAxmlUtf8(axml, off) : decodeAxmlUtf16(axml, off);
         }
 
+        int tailOff = spOff + spChunkSize;
+        int tailLen = fileSize - tailOff;
+        byte[] tail = Arrays.copyOfRange(axml, tailOff, tailOff + Math.max(0, tailLen));
+
+        // Locate versionName / versionCode inside the manifest element before patching
+        // anything, so we patch the attribute's own string index, not a guess.
+        int versionNameStrIdx = -1;
+        int versionCodeAttrOff = -1;
+        {
+            int off = 0;
+            while (off + 8 <= tail.length) {
+                int type = readU16(tail, off);
+                int headerSize = readU16(tail, off + 2);
+                int chunkSize = readI32(tail, off + 4);
+                if (chunkSize <= 0 || off + chunkSize > tail.length) break;
+                if (type == 0x0102 && headerSize >= 16) {
+                    // START_ELEMENT body: line/comment/ns/name, then attributeStart/Size/Count.
+                    int body = off + headerSize;
+                    int attrStart = readU16(tail, body + 16);
+                    int attrSize = readU16(tail, body + 18);
+                    int attrCount = readU16(tail, body + 20);
+                    int attrBase = off + attrStart;
+                    int step = Math.max(attrSize, 20);
+                    for (int i = 0; i < attrCount; i++) {
+                        int a = attrBase + i * step;
+                        if (a + 20 > tail.length) break;
+                        int nameIdx = readI32(tail, a + 4);
+                        if (nameIdx < 0 || nameIdx >= strCount) continue;
+                        String attrName = strings[nameIdx];
+                        int dataType = tail[a + 15] & 0xFF;
+                        if ("versionName".equals(attrName) && dataType == 0x03) {
+                            versionNameStrIdx = readI32(tail, a + 16);
+                        } else if ("versionCode".equals(attrName)) {
+                            versionCodeAttrOff = a;
+                        }
+                    }
+                }
+                off += chunkSize;
+            }
+        }
+
         for (int i = 0; i < strCount; i++) {
             strings[i] = rewriteManifestString(strings[i], newPkgId, newAppName);
+        }
+        boolean wantVersionName = versionName != null && !versionName.trim().isEmpty();
+        if (wantVersionName && versionNameStrIdx >= 0 && versionNameStrIdx < strCount) {
+            strings[versionNameStrIdx] = versionName.trim();
+        }
+        if (versionCode > 0 && versionCodeAttrOff >= 0) {
+            tail[versionCodeAttrOff + 15] = 0x10; // TYPE_INT_DEC
+            writeI32(tail, versionCodeAttrOff + 16, versionCode);
         }
 
         ByteArrayOutputStream strPoolData = new ByteArrayOutputStream();
@@ -229,7 +320,6 @@ final class ApkBuilder {
         while (strPoolData.size() % 4 != 0) strPoolData.write(0);
         byte[] newStrBytes = strPoolData.toByteArray();
 
-        // Preserve any style offsets and style blob after strings
         int styleBlobStart = (styleCount > 0 && stylesStart > 0) ? (spOff + stylesStart) : (spOff + spChunkSize);
         int styleBlobLen = Math.max(0, (spOff + spChunkSize) - styleBlobStart);
         int styleOffsetsBytesLen = styleCount * 4;
@@ -237,8 +327,6 @@ final class ApkBuilder {
         int newStringsStart = spHdrSize + strCount * 4 + styleOffsetsBytesLen;
         int newStylesStart = (styleCount > 0 && stylesStart > 0) ? (newStringsStart + newStrBytes.length) : 0;
         int newSpChunkSize = newStringsStart + newStrBytes.length + styleBlobLen;
-        int tailOff = spOff + spChunkSize;
-        int tailLen = fileSize - tailOff;
         int newFileSize = docHdr + newSpChunkSize + tailLen;
 
         ByteArrayOutputStream out = new ByteArrayOutputStream(newFileSize);
@@ -266,8 +354,23 @@ final class ApkBuilder {
         if (styleBlobLen > 0) {
             out.write(axml, styleBlobStart, styleBlobLen);
         }
-        out.write(axml, tailOff, tailLen);
+        out.write(tail, 0, tail.length);
         return out.toByteArray();
+    }
+
+    private static int readU16(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
+    }
+
+    private static int readI32(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8) | ((b[off + 2] & 0xFF) << 16) | ((b[off + 3] & 0xFF) << 24);
+    }
+
+    private static void writeI32(byte[] b, int off, int value) {
+        b[off] = (byte) (value & 0xFF);
+        b[off + 1] = (byte) ((value >> 8) & 0xFF);
+        b[off + 2] = (byte) ((value >> 16) & 0xFF);
+        b[off + 3] = (byte) ((value >> 24) & 0xFF);
     }
 
     private static String rewriteManifestString(String s, String newPkgId, String newAppName) {
@@ -478,6 +581,15 @@ final class ApkBuilder {
     // -------------------------------------------------------------------------
     // Signing Identity (RSA-2048 + Self-Signed X.509 v3 DER)
     // -------------------------------------------------------------------------
+    // Launcher icon entries of the base APK (mipmap/ic_launcher*) are replaced with the
+    // user's image; the resource ids stay untouched because only the PNG bytes change.
+    static boolean isLauncherIconEntry(String name) {
+        if (name == null || !name.startsWith("res/")) return false;
+        if (!name.endsWith(".png") && !name.endsWith(".webp")) return false;
+        String base = name.substring(name.lastIndexOf('/') + 1);
+        return base.startsWith("ic_launcher");
+    }
+
     static final class SigningIdentity {
         final PrivateKey privateKey;
         final X509Certificate cert;
@@ -509,6 +621,38 @@ final class ApkBuilder {
             cOut.write(id.certDer);
         }
         return id;
+    }
+
+    // A password protected PKCS12 keystore created on device, so every export signed with
+    // the same alias keeps the same signer (updates install over the previous build).
+    static SigningIdentity loadOrCreateKeystore(File dir, String alias, String password) throws Exception {
+        if (password == null || password.length() < 4) {
+            throw new IOException("Key password must be at least 4 characters");
+        }
+        if (!dir.exists()) dir.mkdirs();
+        File file = new File(dir, alias + ".p12");
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("PKCS12");
+        if (file.isFile()) {
+            try (FileInputStream in = new FileInputStream(file)) {
+                ks.load(in, password.toCharArray());
+            } catch (Exception badPassword) {
+                throw new IOException("Keystore " + file.getName() + " exists but the password is wrong");
+            }
+            java.security.Key key = ks.getKey(alias, password.toCharArray());
+            java.security.cert.Certificate cert = ks.getCertificate(alias);
+            if (key instanceof PrivateKey && cert instanceof X509Certificate) {
+                return new SigningIdentity((PrivateKey) key, (X509Certificate) cert, cert.getEncoded());
+            }
+            throw new IOException("Alias " + alias + " not found in " + file.getName());
+        }
+        SigningIdentity fresh = generateIdentity();
+        ks.load(null, null);
+        ks.setKeyEntry(alias, fresh.privateKey, password.toCharArray(),
+                       new java.security.cert.Certificate[]{fresh.cert});
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            ks.store(out, password.toCharArray());
+        }
+        return fresh;
     }
 
     static SigningIdentity generateIdentity() throws Exception {
