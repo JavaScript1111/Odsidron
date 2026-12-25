@@ -122,6 +122,66 @@ Java_com_obsidiancore_studio_MainActivity_nativeStudioInit(
         }
         e->DeleteLocalRef(cls);
     };
+    g_studio->callbacks.aiChat = [](const std::string &key, const std::string &model,
+                                    const std::string &system, const std::string &user) {
+        JNIEnv *e = getEnv();
+        if (!e || !g_activity) return;
+        jclass cls = e->GetObjectClass(g_activity);
+        jmethodID mid = e->GetMethodID(cls, "nativeCbAiChat",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+        if (mid) {
+            jstring jk = e->NewStringUTF(key.c_str());
+            jstring jm = e->NewStringUTF(model.c_str());
+            jstring js = e->NewStringUTF(system.c_str());
+            jstring ju = e->NewStringUTF(user.c_str());
+            e->CallVoidMethod(g_activity, mid, jk, jm, js, ju);
+            e->DeleteLocalRef(jk);
+            e->DeleteLocalRef(jm);
+            e->DeleteLocalRef(js);
+            e->DeleteLocalRef(ju);
+        }
+        e->DeleteLocalRef(cls);
+    };
+    g_studio->callbacks.aiListModels = [](const std::string &key) {
+        JNIEnv *e = getEnv();
+        if (!e || !g_activity) return;
+        jclass cls = e->GetObjectClass(g_activity);
+        jmethodID mid = e->GetMethodID(cls, "nativeCbAiModels", "(Ljava/lang/String;)V");
+        if (mid) {
+            jstring jk = e->NewStringUTF(key.c_str());
+            e->CallVoidMethod(g_activity, mid, jk);
+            e->DeleteLocalRef(jk);
+        }
+        e->DeleteLocalRef(cls);
+    };
+    g_studio->callbacks.saveAiKey = [](const std::string &key) {
+        JNIEnv *e = getEnv();
+        if (!e || !g_activity) return;
+        jclass cls = e->GetObjectClass(g_activity);
+        jmethodID mid = e->GetMethodID(cls, "nativeCbSaveAiKey", "(Ljava/lang/String;)V");
+        if (mid) {
+            jstring jk = e->NewStringUTF(key.c_str());
+            e->CallVoidMethod(g_activity, mid, jk);
+            e->DeleteLocalRef(jk);
+        }
+        e->DeleteLocalRef(cls);
+    };
+    g_studio->callbacks.loadAiKey = []() -> std::string {
+        JNIEnv *e = getEnv();
+        if (!e || !g_activity) return std::string();
+        std::string out;
+        jclass cls = e->GetObjectClass(g_activity);
+        jmethodID mid = e->GetMethodID(cls, "nativeCbLoadAiKey", "()Ljava/lang/String;");
+        if (mid) {
+            jstring jk = (jstring)e->CallObjectMethod(g_activity, mid);
+            if (jk) {
+                out = fromJava(e, jk);
+                e->DeleteLocalRef(jk);
+            }
+        }
+        e->DeleteLocalRef(cls);
+        return out;
+    };
     g_studio->callbacks.pickAppIcon = []() {
         JNIEnv *e = getEnv();
         if (!e || !g_activity) return;
@@ -265,6 +325,18 @@ Java_com_obsidiancore_studio_MainActivity_nativeStudioSetCustomFont(JNIEnv *env,
                                           g_studio->prefLineNumbers, p);
         }
     }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_obsidiancore_studio_MainActivity_nativeStudioAiResult(JNIEnv *env, jclass, jboolean ok, jstring jContent) {
+    std::lock_guard<std::mutex> lk(g_studioMutex);
+    if (g_studio) g_studio->onAiResult(ok == JNI_TRUE, fromJava(env, jContent));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_obsidiancore_studio_MainActivity_nativeStudioAiModels(JNIEnv *env, jclass, jstring jList) {
+    std::lock_guard<std::mutex> lk(g_studioMutex);
+    if (g_studio) g_studio->onAiModels(fromJava(env, jList));
 }
 
 extern "C" JNIEXPORT void JNICALL

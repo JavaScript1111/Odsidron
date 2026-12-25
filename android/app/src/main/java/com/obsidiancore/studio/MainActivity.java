@@ -34,19 +34,27 @@ import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends AppCompatActivity implements Choreographer.FrameCallback {
     static { System.loadLibrary("obsidian_native"); }
 
     private static final String PREFS = "obsidian_core_prefs";
     private static final String PREF_FONT_FAMILY = "font_family";
+    private static final String PREF_AI_KEY = "ai_openrouter_key";
     private static final String PREF_FONT_SIZE = "font_size";
     private static final String PREF_THEME = "theme";
     private static final String PREF_TAB_SPACES = "tab_spaces";
@@ -324,6 +332,111 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
         pendingModelProj = projectName != null ? projectName : "";
         pendingModelNode = nodeId != null ? nodeId : "";
         runOnUiThread(() -> modelPicker.launch(new String[]{"*/*"}));
+    }
+
+    // ---------------------------------------------------------------------
+    // AI assistant (OpenRouter). The key stays in SharedPreferences on the device
+    // and is only used as the Authorization header of the request it authorises.
+    // ---------------------------------------------------------------------
+    @SuppressWarnings("unused")
+    public String nativeCbLoadAiKey() {
+        return getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_AI_KEY, "");
+    }
+
+    @SuppressWarnings("unused")
+    public void nativeCbSaveAiKey(String key) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putString(PREF_AI_KEY, key == null ? "" : key.trim()).apply();
+    }
+
+    @SuppressWarnings("unused")
+    public void nativeCbAiChat(String key, String model, String system, String user) {
+        new Thread(() -> {
+            try {
+                if (key == null || key.trim().isEmpty()) throw new IllegalStateException("OpenRouter key is empty");
+                JSONObject body = new JSONObject();
+                body.put("model", model == null || model.trim().isEmpty() ? "openai/gpt-4o-mini" : model.trim());
+                JSONArray messages = new JSONArray();
+                messages.put(new JSONObject().put("role", "system").put("content", system));
+                messages.put(new JSONObject().put("role", "user").put("content", user));
+                body.put("messages", messages);
+                body.put("temperature", 0.4);
+                String raw = openRouter("https://openrouter.ai/api/v1/chat/completions", "POST",
+                                        body.toString(), key.trim());
+                JSONObject json = new JSONObject(raw);
+                String content = json.getJSONArray("choices").getJSONObject(0)
+                                     .getJSONObject("message").optString("content", "");
+                if (content.isEmpty()) throw new IllegalStateException("Empty answer from the model");
+                nativeStudioAiResult(true, content);
+            } catch (Exception e) {
+                nativeStudioAiResult(false, describeAiError(e));
+            }
+        }, "ObsidianAi").start();
+    }
+
+    @SuppressWarnings("unused")
+    public void nativeCbAiModels(String key) {
+        new Thread(() -> {
+            try {
+                if (key == null || key.trim().isEmpty()) throw new IllegalStateException("OpenRouter key is empty");
+                String raw = openRouter("https://openrouter.ai/api/v1/models", "GET", null, key.trim());
+                JSONObject json = new JSONObject(raw);
+                JSONArray data = json.optJSONArray("data");
+                StringBuilder sb = new StringBuilder();
+                if (data != null) {
+                    for (int i = 0; i < data.length(); i++) {
+                        String id = data.getJSONObject(i).optString("id", "");
+                        if (id.isEmpty()) continue;
+                        if (sb.length() > 0) sb.append('\n');
+                        sb.append(id);
+                    }
+                }
+                nativeStudioAiModels(sb.toString());
+            } catch (Exception e) {
+                nativeStudioAiModels("");
+                nativeStudioAiResult(false, describeAiError(e));
+            }
+        }, "ObsidianAiModels").start();
+    }
+
+    private static String describeAiError(Exception e) {
+        String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+        if (msg.contains("401") || msg.toLowerCase(Locale.US).contains("unauthorized")) {
+            return "Key rejected (401). Check the OpenRouter key.";
+        }
+        if (msg.contains("402")) return "OpenRouter: not enough credits on this key.";
+        if (msg.contains("429")) return "OpenRouter: rate limited, try again in a moment.";
+        if (msg.length() > 400) msg = msg.substring(0, 400) + "...";
+        return msg;
+    }
+
+    private static String openRouter(String url, String method, String body, String key) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(20000);
+        conn.setReadTimeout(120000);
+        conn.setRequestProperty("Authorization", "Bearer " + key);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("HTTP-Referer", "https://github.com/JavaScript1111/Odsidron");
+        conn.setRequestProperty("X-Title", "Obsidian Core Studio");
+        if (body != null) {
+            conn.setDoOutput(true);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body.getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        int code = conn.getResponseCode();
+        InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        StringBuilder sb = new StringBuilder();
+        if (is != null) {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            }
+        }
+        conn.disconnect();
+        if (code >= 400) throw new IllegalStateException("HTTP " + code + ": " + sb.toString().trim());
+        return sb.toString();
     }
 
     @SuppressWarnings("unused")
@@ -641,6 +754,8 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     private static native void nativeStudioSetCustomFont(String path);
     private static native void nativeStudioApplyTexture(String nodeId, String relPath);
     private static native void nativeStudioSetAppIcon(String absPath);
+    private static native void nativeStudioAiResult(boolean ok, String content);
+    private static native void nativeStudioAiModels(String list);
     private static native void nativeStudioApplyModel(String nodeId, String relPath);
     private static native void nativeStudioApkResult(boolean ok, String msg);
     private static native void nativeStudioDestroy();

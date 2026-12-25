@@ -33,6 +33,13 @@ struct StudioCallbacks {
                        const std::string &iconPath, const std::string &keyAlias,
                        const std::string &keyPass)> buildApk;
     std::function<void()> pickAppIcon;
+    // OpenRouter chat: system = engine brief, user = the request. The answer comes back
+    // through StudioApp::onAiResult().
+    std::function<void(const std::string &key, const std::string &model,
+                       const std::string &system, const std::string &user)> aiChat;
+    std::function<void(const std::string &key)> aiListModels;
+    std::function<void(const std::string &key)> saveAiKey;
+    std::function<std::string()> loadAiKey;
     std::function<void(bool)> setOrientationPortrait;
     std::function<void(const std::string &kind, const std::string &name)> createProject;
     std::function<void(const std::string &oldName, const std::string &newName)> renameProject;
@@ -45,7 +52,7 @@ class StudioApp {
 public:
     enum class RibbonTab { PROJECTS, HOME, CREATE, VIEW, SCRIPTS };
     enum class ToolMode { SELECT, MOVE, SCALE, ROTATE };
-    enum class ModalKind { NONE, INSERT, COLOR, MATERIAL, SHAPE, SETTINGS, TEXT_PROMPT, NEW_PROJECT, REPARENT, SKY, EXPORT };
+    enum class ModalKind { NONE, INSERT, COLOR, MATERIAL, SHAPE, SETTINGS, TEXT_PROMPT, NEW_PROJECT, REPARENT, SKY, EXPORT, AI, AI_MODELS };
 
     float width = 1080.0f;
     float height = 2200.0f;
@@ -105,6 +112,20 @@ public:
     bool prefLineNumbers = true;
     int circleSegments = 32;
     std::string prefCustomFontPath;
+
+    // AI assistant (OpenRouter). The key never leaves the device except as the
+    // Authorization header of the request it authorises.
+    std::string aiKey;
+    std::string aiModel = "openai/gpt-4o-mini";
+    std::string aiPrompt;
+    std::string aiStatus;
+    std::string aiLastReply;
+    std::vector<std::string> aiModels;
+    float aiModelsScrollY = 0.0f;
+    bool aiPromptFocused = false;
+    bool aiBusy = false;
+    bool aiKeyLoaded = false;
+    int aiAppliedActions = 0;
 
     // APK export settings (Build APK dialog)
     struct ExportSettings {
@@ -198,6 +219,14 @@ public:
     void applyFont(const std::string &customPath, int family);
     void applyNodeTexture(const std::string &nodeId, const std::string &relPath);
     void setAppIconPath(const std::string &absPath) { exportSettings.iconPath = absPath; }
+    void onAiResult(bool ok, const std::string &content);
+    void onAiModels(const std::string &list);
+    void aiSend();
+    void aiApplyResponse(const std::string &content);
+    bool aiApplyAction(const JsonVal &a);
+    void aiApplyProps(SceneNode &n, const JsonVal &a);
+    SceneNode *aiFindNode(const std::string &ref);
+    std::string aiEngineBrief() const;
     bool loadSkyTexture(const std::string &relPath);
     void buildSkyGeometry(const Rect &vp);
     void animAutoKeyFor(SceneNode &n);

@@ -81,6 +81,14 @@ jobs:
             echo "::error file=${apk}::APK requests REQUEST_INSTALL_PACKAGES"
             exit 1
           fi
+      - name: Verify AI bridge (INTERNET permission)
+        working-directory: android
+        shell: bash
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          perms=$("$BT/aapt2" dump permissions app/build/outputs/apk/release/app-release.apk)
+          echo "$perms"
+          echo "$perms" | grep -q "android.permission.INTERNET"
       - name: Verify native Obsidron engine is packaged
         working-directory: android
         shell: bash

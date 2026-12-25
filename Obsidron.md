@@ -543,3 +543,46 @@ per project and applied while the APK is assembled on the device:
 
 The built APK is saved to `Downloads` (or shared through the system sheet); the
 studio does not install packages itself and declares no permissions.
+
+## 19. AI Assistant (OpenRouter)
+
+Ribbon **AI** opens a chat sheet that edits the open project for you.
+
+1. Paste an OpenRouter API key (`sk-or-...`). It is stored in SharedPreferences on the
+   device and is only used as the `Authorization` header of your own requests.
+2. Pick a model: tap the model row to browse the full `GET /models` catalogue, or type any
+   model id (`Other model id...`).
+3. Describe the task ("сделай стену 20x6 и кнопку прыжка", "анимируй куб по кругу").
+
+Every request carries, in order:
+
+- a fixed **engine brief** (`StudioApp::aiEngineBrief()`): project layout, Obsidronium
+  script syntax and API, instance properties, animation clip format, and the action
+  protocol the model must answer with;
+- a **snapshot of the project** — node tree with classes/positions/sizes, script files,
+  animation files, the selected node;
+- your request.
+
+The answer must be one JSON object:
+
+```json
+{"say": "what was done", "actions": [
+  {"op":"add","parent":"World3D","name":"Wall","class":"Box","pos":[0,3,0],"size":[20,6,1],"color":"#3AA7F0"},
+  {"op":"set","node":"Wall","rot":[0,90,0],"material":"Neon"},
+  {"op":"delete","node":"OldCube"},
+  {"op":"script","path":"scripts/jump.lua","content":"-- full file source\n"},
+  {"op":"anim","path":"animations/wave.anim.json","fps":30,"length":2.0,"tracks":[
+     {"node":"Wall","keys":[{"t":0,"px":0,"py":3,"pz":0,"rx":0,"ry":0,"rz":0,"sx":20,"sy":6,"sz":1},
+                            {"t":1.14,"px":0,"py":5,"pz":0,"rx":0,"ry":90,"rz":0,"sx":20,"sy":6,"sz":1}]}]},
+  {"op":"cmd","cmd":":"}
+]}
+```
+
+`cmd` runs any console command, so everything the console can do is reachable. Applied
+actions are printed in the Output panel, the scene is saved, and new animation clips open
+in the animator. Refusals, HTTP errors (401 / 402 / 429) and skipped actions are reported in
+the same sheet.
+
+Exports: the studio declares `android.permission.INTERNET` (needed for this bridge and for
+the engine's `net` / `http` libraries). It is a normal permission, so it never shows an
+install warning.
