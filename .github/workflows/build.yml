@@ -69,6 +69,18 @@ jobs:
             exit 1
           fi
           "$BT/aapt2" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion)"
+      - name: Verify the app does not request install-packages
+        working-directory: android
+        shell: bash
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          apk=app/build/outputs/apk/release/app-release.apk
+          perms=$("$BT/aapt2" dump permissions "$apk")
+          echo "$perms"
+          if echo "$perms" | grep -q "REQUEST_INSTALL_PACKAGES"; then
+            echo "::error file=${apk}::APK requests REQUEST_INSTALL_PACKAGES"
+            exit 1
+          fi
       - name: Verify native Obsidron engine is packaged
         working-directory: android
         shell: bash
@@ -104,6 +116,12 @@ jobs:
           echo "$BADGING" | grep -q "launchable-activity: name='com.obsidiancore.studio.GamePlayerActivity'"
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_project/main.obs"
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_meta.json"
+          GAME_PERMS=$("$BT/aapt2" dump permissions /tmp/apk_verify_out/SpaceDemo-standalone.apk)
+          echo "$GAME_PERMS"
+          if echo "$GAME_PERMS" | grep -q "REQUEST_INSTALL_PACKAGES"; then
+            echo "::error::exported game APK inherits REQUEST_INSTALL_PACKAGES"
+            exit 1
+          fi
       - name: Package APK
         run: mkdir -p dist && cp android/app/build/outputs/apk/release/app-release.apk dist/ObsidianCore-Studio-release.apk
       - uses: actions/upload-artifact@v4

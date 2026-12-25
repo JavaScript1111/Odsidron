@@ -1,5 +1,6 @@
 package com.obsidiancore.studio;
 
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -8,8 +9,9 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
-import android.provider.Settings;
 import android.text.InputType;
 import android.view.Choreographer;
 import android.view.KeyEvent;
@@ -23,6 +25,7 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
@@ -32,6 +35,7 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -354,22 +358,15 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
             appName, res.packageId, res.compiledScripts, res.totalFiles, mb, res.apkFile.getAbsolutePath());
         Uri apkUri = FileProvider.getUriForFile(this, "com.obsidiancore.studio.fileprovider", res.apkFile);
 
+        // The app deliberately does not install packages itself (that needs the
+        // REQUEST_INSTALL_PACKAGES permission, which makes the installer warn that the
+        // app may harm the device). The APK is saved to Downloads and installed from
+        // the file manager / share sheet instead.
         new AlertDialog.Builder(this)
             .setTitle("APK Built Successfully")
             .setMessage(summary)
-            .setPositiveButton("Install APK", (d, w) -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
-                    Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + getPackageName()));
-                    startActivity(perm);
-                    return;
-                }
-                Intent install = new Intent(Intent.ACTION_VIEW);
-                install.setDataAndType(apkUri, "application/vnd.android.package-archive");
-                install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(install);
-            })
-            .setNeutralButton("Share / Save", (d, w) -> {
+            .setPositiveButton("Save to Downloads", (d, w) -> saveApkToDownloads(res.apkFile))
+            .setNeutralButton("Share", (d, w) -> {
                 Intent share = new Intent(Intent.ACTION_SEND);
                 share.setType("application/vnd.android.package-archive");
                 share.putExtra(Intent.EXTRA_STREAM, apkUri);
@@ -379,6 +376,45 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
             .setNegativeButton("Close", (d, w) -> hideSystemBars())
             .setOnDismissListener(d -> hideSystemBars())
             .show();
+    }
+
+    private void saveApkToDownloads(File apkFile) {
+        String name = apkFile.getName();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                values.put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive");
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+                Uri item = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (item == null) throw new java.io.IOException("cannot create Downloads entry");
+                try (InputStream in = new FileInputStream(apkFile);
+                     OutputStream out = getContentResolver().openOutputStream(item)) {
+                    if (out == null) throw new java.io.IOException("cannot open Downloads stream");
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+                }
+                values.clear();
+                values.put(MediaStore.Downloads.IS_PENDING, 0);
+                getContentResolver().update(item, values, null, null);
+                Toast.makeText(this, "Saved to Downloads/" + name, Toast.LENGTH_LONG).show();
+            } else {
+                File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (dir == null) dir = new File(getFilesDir(), "exports");
+                if (!dir.exists()) dir.mkdirs();
+                File dst = new File(dir, name);
+                try (InputStream in = new FileInputStream(apkFile);
+                     OutputStream out = new FileOutputStream(dst)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+                }
+                Toast.makeText(this, "Saved to " + dst.getAbsolutePath(), Toast.LENGTH_LONG).show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "Save failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     @SuppressWarnings("unused")
