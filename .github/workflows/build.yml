@@ -108,7 +108,7 @@ jobs:
         working-directory: .
         shell: bash
         run: |
-          grep -q 'nvidia/nemotron-3.5-super-vl:free' android/app/src/main/cpp/studio_app.hpp
+          python3 android/tests/test_model_list.py
           grep -q 'aiChatLog' android/app/src/main/cpp/studio_app.hpp
           grep -q 'aiBuildMessages' android/app/src/main/cpp/studio_app.hpp
           grep -q 'nativeCbAiChat' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java

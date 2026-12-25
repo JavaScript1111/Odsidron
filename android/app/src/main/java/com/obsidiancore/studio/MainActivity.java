@@ -471,14 +471,26 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
                 String raw = openRouter("https://openrouter.ai/api/v1/models", "GET", null, key.trim());
                 JSONObject json = new JSONObject(raw);
                 JSONArray data = json.optJSONArray("data");
-                StringBuilder sb = new StringBuilder();
+                // The catalogue has ~800 entries and most of them are paid: picking one of those
+                // gives 402/404 and looks like "half of the models are missing". Keep only the
+                // free tier (":free") so every row in the picker is actually usable.
+                java.util.TreeSet<String> free = new java.util.TreeSet<>();
+                java.util.TreeSet<String> all = new java.util.TreeSet<>();
                 if (data != null) {
                     for (int i = 0; i < data.length(); i++) {
                         String id = data.getJSONObject(i).optString("id", "");
                         if (id.isEmpty()) continue;
-                        if (sb.length() > 0) sb.append('\n');
-                        sb.append(id);
+                        if (id.endsWith(":free")) free.add(id);
+                        all.add(id);
                     }
+                }
+                java.util.TreeSet<String> pick = free.isEmpty() ? all : free;
+                StringBuilder sb = new StringBuilder();
+                int n = 0;
+                for (String id : pick) {
+                    if (n++ >= 400) break;
+                    if (sb.length() > 0) sb.append('\n');
+                    sb.append(id);
                 }
                 nativeStudioAiModels(sb.toString());
             } catch (Exception e) {

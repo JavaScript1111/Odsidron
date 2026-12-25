@@ -146,7 +146,10 @@ public:
         std::string text;
     };
     std::string aiKey;
-    std::string aiModel = "deepseek/deepseek-chat-v3-0324:free";
+    // Coding-agent model, about 2.5B active parameters: fast first token and good at writing
+    // engine scripts. Free ids get retired, so the list is only a hint - the picker always
+    // also offers "Fetch free models" (live catalogue) and a manual id.
+    std::string aiModel = "recursive/flint-v1.1:free";
     std::vector<AiMsg> aiChatLog;
     int aiChatScroll = 0;        // messages scrolled up from the newest
     float scriptPickScroll = 0.0f;

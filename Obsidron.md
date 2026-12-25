@@ -657,3 +657,44 @@ before the request ever left the device. The same mistake broke `<project>/ai_ch
 Both places now concatenate `esc()` directly, and `android/tests/test_ai_json.cpp` (CI step
 **Verify AI chat JSON**) builds a messages array and a chat log from text containing quotes,
 tabs, backslashes and Cyrillic and checks that they round-trip through `MiniJson::parse`.
+
+### 19.2 Faster answers, streamed text, a working Open Script, and a live model list
+
+Three complaints from the same session ("two words in a hundred years", "it writes Lua", "the
+Open Script button does nothing") turned out to have four separate causes.
+
+**Speed.** The brief that is prepended to every request was about 10 KB of Roblox- and
+LOVE-flavoured prose. The model spent its first seconds re-reading it, and long prompts made
+free providers queue longer. It is now one compact block of about 5.4 KB:
+`StudioApp::aiEngineBrief()` lists the real API (`require('scripts.obsidian_sdk')`, `sdk.Scene()`,
+`scene:GetNode` / `FindFirstChild`, node classes and the whitelist of properties, the four
+action schemas, the script dialect) and appends `android/app/src/main/cpp/ai_examples.hpp` -
+a complete, valid script plus a matching JSON action list. The same file is compiled and run by
+`android/tests/test_ai_examples.cpp` (CI step **Verify AI example code compiles**), so the
+example can never drift away from the parser.
+
+**No more two words.** Answers are streamed. `MainActivity` sends `stream:true` with
+`provider.sort=throughput`, reads the SSE deltas and pushes them to
+`StudioApp::onAiStream()` at most every 150 ms; the chat shows the tail of what has arrived and
+the status line counts characters. If a provider ignores `stream` and returns one JSON document,
+the same buffer is re-parsed as a normal completion, so nothing is lost. `max_tokens` is 2600,
+`temperature` 0.3.
+
+**Dialect.** `obsidian_check` accepts indentation blocks *and* Lua-style `function ... end`, so
+the block style was never the bug - the calls were. The brief now spells out the forbidden
+vocabulary (`game:GetService`, `Instance.new`, `wait()`, `CFrame`, `Enum.*`, `love.*`) and gives
+the engine's own equivalent of each.
+
+**Open Script.** There was no such control: only a `+` in the script tab bar. The SCRIPTS ribbon
+tab now starts with **Open Script...**, which opens a paged picker of `listScriptFiles()` with a
+**New script** row; a file the AI writes is pushed into the open tabs immediately.
+
+**Model list.** The curated ids had been hard-coded for months, so most of them answered 404 -
+"half of the models are missing". `kCurated[]` now holds ten ids that are in the live
+catalogue (checked against `https://openrouter.ai/api/v1/models` on 2026-12-24), ordered fast
+first, and the default is `recursive/flint-v1.1:free`, a coding model with roughly 2.5B active
+parameters. **Fetch free** in the picker reloads the catalogue and the Java side now keeps only
+`:free` ids (the full catalogue is ~800 entries, mostly paid, and the paid ones answer 402).
+`Other id...` still takes any id by hand. `android/tests/test_model_list.py` (CI step
+**Verify AI chat and game HUD**) fails the build if the default model is not free, if a curated
+id is not free, or if the picker loses its way out to the live catalogue.

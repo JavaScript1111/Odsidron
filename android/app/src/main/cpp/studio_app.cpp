@@ -4131,7 +4131,7 @@ void StudioApp::onAiModels(const std::string &list) {
         aiModels.push_back(line);
     }
     aiStatus = aiModels.empty() ? "Model list is empty"
-                                : (std::to_string(aiModels.size()) + " models from OpenRouter");
+                                : (std::to_string(aiModels.size()) + " free models from OpenRouter");
 }
 
 // ---------------------------------------------------------------------------
@@ -4892,13 +4892,20 @@ void StudioApp::buildModal() {
                    });
         } else {
             closeBtn("Model");
+            // Verified against openrouter.ai/api/v1/models on 2026-12-24. Only ids that are
+            // listed right now: an id that disappeared from the catalogue answers 404, which is
+            // what made "half of the models are missing". Order = fast first, heavy last.
             static const char *kCurated[] = {
-                "deepseek/deepseek-chat-v3-0324:free",
-                "qwen/qwen2.5-coder-32b-instruct:free",
-                "qwen/qwen-2.5-coder-32b-instruct:free",
-                "meta-llama/llama-3.3-70b-instruct:free",
+                "recursive/flint-v1.1:free",
+                "nvidia/nemotron-3.5-lightning:free",
+                "particle-ai/particle-1:free",
+                "google/gemma-4-31b-it:free",
+                "google/gemma-4-26b-a4b-it:free",
+                "liquid/lfm-3-1.7b:free",
+                "z-ai/glm-5.3:free",
+                "prime-intellect/intellect-4:free",
+                "nvidia/nemotron-3-ultra-550b-a55b:free",
                 "nvidia/nemotron-3.5-super-vl:free",
-                "google/gemini-2.0-flash-exp:free",
             };
             std::vector<std::string> shown;
             for (const char *m : kCurated) shown.push_back(m);
@@ -4920,7 +4927,7 @@ void StudioApp::buildModal() {
                    });
             emitText(std::to_string(start + 1) + "-" +
                          std::to_string(std::min(total, start + perPage)) + " of " +
-                         std::to_string(total) + "  (404? try another)",
+                         std::to_string(total) + "  (free only; 404? pick another)",
                      box.x + pad + 72 * density, y + 5 * density, 7.2f * density, Col::muted(),
                      mw - pad * 2 - 76 * density);
             y += 24 * density;
@@ -4945,7 +4952,7 @@ void StudioApp::buildModal() {
                        promptTargetKey = "AiModelCustom";
                        modal = ModalKind::TEXT_PROMPT;
                    });
-            addBtn({box.x + pad + bw + pad, by, bw, 22 * density}, "Fetch all", Col::btn(),
+            addBtn({box.x + pad + bw + pad, by, bw, 22 * density}, "Fetch free", Col::btn(),
                    Col::muted(), 7.8f * density, [this]() {
                        if (callbacks.aiListModels && !aiKey.empty()) {
                            aiStatus = "Loading catalogue...";
