@@ -531,6 +531,37 @@ void StudioApp::openProject(const std::string &projName, bool is3D) {
         appendOutput("Loaded 2D Obsidronium project: " + projName, Col::muted());
     }
     syncOrientation();
+    recoverAfterCrash();
+}
+
+// Called after a project is opened: if the previous session died during Play, put the
+// files the AI touched back and report the crash log written by the signal handler.
+void StudioApp::recoverAfterCrash() {
+    if (playerOnly || currentProjectDir.empty()) return;
+    std::string lock = currentProjectDir + "/.play_lock";
+    {
+        std::ifstream lockFile(lock);
+        if (lockFile) {
+            lockFile.close();
+            std::remove(lock.c_str());
+            int restored = restoreAiBackups(false);
+            appendOutput("The previous Play session ended unexpectedly.", Col::red());
+            if (restored > 0)
+                appendOutput("Rolled the AI changes back (" + std::to_string(restored) +
+                                 " file(s)) so the project starts again.", Col::green());
+            else
+                appendOutput("Check the scripts by hand - no AI backup was found.", Col::muted());
+        }
+    }
+    std::string crashLog = projectsRoot + "/crash.log";
+    std::ifstream log(crashLog);
+    if (log) {
+        std::string line, all;
+        while (std::getline(log, line) && all.size() < 600) all += line + "\n";
+        log.close();
+        std::remove(crashLog.c_str());
+        if (!all.empty()) appendOutput("Crash log: " + all, Col::red());
+    }
 }
 
 void StudioApp::dispose() {
@@ -590,6 +621,21 @@ void StudioApp::saveActiveScript() {
 void StudioApp::startSim() {
     saveActiveScript();
     if (runningLua) stopSim();
+    // A syntax error inside any script would be fed straight to the native JIT: refuse
+    // to start instead of risking a hard fault inside compiled code.
+    std::string scriptErr;
+    if (!validateScripts(scriptErr)) {
+        appendOutput("Play cancelled - " + scriptErr, Col::red());
+        appendOutput("Fix that file, or use AI then Undo AI to go back one step.", Col::muted());
+        aiStatus = scriptErr;
+        modal = ModalKind::AI;
+        return;
+    }
+    if (!playerOnly && !currentProjectDir.empty()) {
+        std::ofstream lock(currentProjectDir + "/.play_lock", std::ios::trunc);
+        lock << "play";
+    }
+    obsidianSetBreadcrumb("play");
     if (currentIs3D) {
         scene.saveToFile(currentProjectDir + "/scene.json");
         prePlaySceneJson = scene.toJson();
@@ -614,6 +660,8 @@ void StudioApp::startSim() {
 }
 
 void StudioApp::stopSim() {
+    if (!playerOnly && !currentProjectDir.empty())
+        std::remove((currentProjectDir + "/.play_lock").c_str());
     if (g_obsidianProj) {
         obsidian_project_close(g_obsidianProj);
         g_obsidianProj = nullptr;
@@ -704,6 +752,7 @@ void StudioApp::step(float dt) {
         animSaveActive();
     }
     if (runningLua && g_obsidianProj) {
+        obsidianSetBreadcrumb("play_frame");
         obsidian_project_set_viewport(g_obsidianProj, (int)std::max(64.0f, rViewport.w), (int)std::max(64.0f, rViewport.h));
         char *raw = obsidian_project_step(g_obsidianProj, dt);
         if (raw) {
@@ -1926,6 +1975,27 @@ void StudioApp::buildTopRibbon() {
         ribBtn("+ 2D Canvas", false, 0, [this]() {
             promptTitle = "New 2D Project Name"; promptValue = "Game2D"; promptTargetKey = "New2D";
             modal = ModalKind::TEXT_PROMPT;
+        });
+        ribBtn("Import game", false, Col::btnAct(), [this]() {
+            if (callbacks.importGame) {
+                aiStatus = "Pick a .obsgame / .zip archive";
+                callbacks.importGame();
+            } else {
+                appendOutput("Import is unavailable", Col::red());
+            }
+        });
+        ribBtn("Save game", false, 0, [this]() {
+            if (!callbacks.saveGame) {
+                appendOutput("Save is unavailable", Col::red());
+                return;
+            }
+            std::string target = currentProjectName;
+            if (target.empty()) {
+                appendOutput("Open a project first", Col::red());
+                return;
+            }
+            appendOutput("Packing " + target + " ...", Col::muted());
+            callbacks.saveGame(target);
         });
         ribBtn("Back to Scene", false, 0, [this]() { showProjectsTab = false; });
         return;
@@ -3225,6 +3295,11 @@ WHAT LOOKS GOOD (use this knowledge, do not invent effects)
      "skyTexture":"assets/sky.jpg"} for sky and time of day.
 {"op":"delete","node":"OldCube"}
 {"op":"script","path":"scripts/jump.lua","content":"<COMPLETE file source>"}
+     Every script is compiled by the engine parser BEFORE it is saved: a syntax error is
+     rejected and returned to you, so the answer must contain valid Obsidronium.
+     main.obs / main.lua are PROTECTED: never send them. The studio keeps your code as
+     scripts/ai_main_N.lua and require()s it from the entry script automatically. Just write
+     normal modules under scripts/ and the studio wires them in.
 {"op":"anim","path":"animations/wave.anim.json","fps":30,"length":2.0,"loop":true,
  "tracks":[{"node":"Wall","name":"Wall","keys":[
    {"t":0.0,"px":0,"py":2,"pz":0,"rx":0,"ry":0,"rz":0,"sx":8,"sy":4,"sz":1},
@@ -3286,6 +3361,14 @@ io.open(path,"r") reads project relative files; fs.* gives file helpers; time.no
 6. If something cannot be done, still do the closest thing and explain it in "say".
 7. Never add permissions, network access, installs or ads to the game.
 8. Never emit em dashes, curly quotes or non-ASCII punctuation inside code.
+9. Never rewrite main.obs or main.lua - write scripts/<name>.lua, the studio require()s it.
+10. Scripts must terminate: no "while true", no recursion without a depth limit, no busy
+    wait. Per-frame logic goes into a function connected to scene.OnUpdate or named
+    on_update/update, never into the top level of the file.
+11. Guard every value you read: check the node exists (if node) before using it, and never
+    index something that may be nil. A runtime error stops the game with a red message.
+12. Keep one responsibility per script and keep them short (under 120 lines); long files
+    are harder to repair when the parser rejects them.
 
 Example of a complete answer for "сделай стену и анимируй":
 {"say":"Стена добавлена, по ней идёт анимация подъёма.","actions":[
@@ -3555,16 +3638,12 @@ bool StudioApp::aiApplyAction(const JsonVal &a) {
         std::string rel = a.s("path", "scripts/ai_script.lua");
         std::string content = asciiOnly(a.s("content", ""));
         if (rel.empty() || content.empty()) return false;
-        for (char &ch : rel) if (ch == '\\') ch = '/';
-        if (rel.find("..") != std::string::npos) return false;
-        std::string full = currentProjectDir + "/" + rel;
-        auto slash = full.find_last_of('/');
-        if (slash != std::string::npos) mkdir(full.substr(0, slash).c_str(), 0755);
-        std::ofstream out(full, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        out << content;
-        out.close();
-        appendOutput("AI: wrote " + rel + " (" + std::to_string(content.size()) + " bytes)", Col::green());
+        std::string err;
+        if (!aiWriteScript(rel, content, err)) {
+            aiLastScriptError = err;
+            appendOutput("AI: rejected " + err, Col::red());
+            return false;
+        }
         return true;
     }
     if (op == "anim") {
@@ -3677,6 +3756,7 @@ bool StudioApp::aiApplyResponse(const std::string &content) {
         }
     }
     aiAppliedActions = applied;
+    obsidianSetBreadcrumb("ai_apply");
     if (applied > 0) {
         scene.saveToFile(currentProjectDir + "/scene.json");
         if (!animAutoKeyDirty) animSaveActive();
@@ -3723,6 +3803,208 @@ static std::string b64Decode(const std::string &in) {
         }
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// Safety net for AI-generated code: syntax check, backups, crash recovery.
+// ---------------------------------------------------------------------------
+// Parser-only validation with the engine's own front end (no execution), so a broken
+// script can never reach the JIT and take the process down.
+bool StudioApp::validateScripts(std::string &firstError) {
+    auto scripts = listScriptFiles();
+    for (const auto &rel : scripts) {
+        std::ifstream in(currentProjectDir + "/" + rel, std::ios::binary);
+        if (!in) continue;
+        std::stringstream ss;
+        ss << in.rdbuf();
+        std::string src = ss.str();
+        if (src.empty()) continue;
+        char *err = nullptr;
+        int ok = obsidian_check(src.c_str(), rel.c_str(), &err);
+        if (!ok) {
+            firstError = rel + ": " + (err ? err : "syntax error");
+            if (err) obsidian_free(err);
+            return false;
+        }
+        if (err) obsidian_free(err);
+    }
+    return true;
+}
+
+// Every file the AI is about to overwrite is copied to _ai_backup/<relative path> first,
+// so "Undo AI" and the crash recovery on the next launch can put the project back.
+void StudioApp::aiBackupFile(const std::string &rel) {
+    if (rel.empty() || currentProjectDir.empty()) return;
+    if (rel.find("..") != std::string::npos) return;
+    std::string src = currentProjectDir + "/" + rel;
+    std::ifstream in(src, std::ios::binary);
+    if (!in) return;
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string data = ss.str();
+    std::string dst = currentProjectDir + "/_ai_backup/" + rel;
+    auto slash = dst.find_last_of('/');
+    if (slash != std::string::npos) {
+        std::string dir = dst.substr(0, slash);
+        // mkdir -p
+        std::string acc;
+        for (size_t i = 1; i < dir.size(); ++i) {
+            if (dir[i] == '/') { acc = dir.substr(0, i); mkdir(acc.c_str(), 0755); }
+        }
+        mkdir(dir.c_str(), 0755);
+    }
+    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+    if (out) out.write(data.data(), (std::streamsize)data.size());
+}
+
+int StudioApp::restoreAiBackups(bool report) {
+    std::string base = currentProjectDir + "/_ai_backup";
+    DIR *d = opendir(base.c_str());
+    if (!d) return 0;
+    int restored = 0;
+    std::vector<std::string> dirs{""};
+    std::function<void(const std::string &)> walk = [&](const std::string &rel) {
+        std::string full = base + (rel.empty() ? "" : "/" + rel);
+        DIR *dd = opendir(full.c_str());
+        if (!dd) return;
+        struct dirent *e;
+        while ((e = readdir(dd)) != nullptr) {
+            std::string name = e->d_name;
+            if (name == "." || name == "..") continue;
+            std::string childRel = rel.empty() ? name : rel + "/" + name;
+            std::string childFull = base + "/" + childRel;
+            struct stat st{};
+            if (stat(childFull.c_str(), &st) != 0) continue;
+            if (S_ISDIR(st.st_mode)) {
+                walk(childRel);
+                continue;
+            }
+            std::ifstream in(childFull, std::ios::binary);
+            if (!in) continue;
+            std::stringstream ss;
+            ss << in.rdbuf();
+            std::string data = ss.str();
+            std::string target = currentProjectDir + "/" + childRel;
+            auto slash = target.find_last_of('/');
+            if (slash != std::string::npos) mkdir(target.substr(0, slash).c_str(), 0755);
+            std::ofstream out(target, std::ios::binary | std::ios::trunc);
+            if (!out) continue;
+            out.write(data.data(), (std::streamsize)data.size());
+            out.close();
+            ++restored;
+        }
+        closedir(dd);
+    };
+    walk("");
+    closedir(d);
+    if (restored > 0) {
+        std::string cmd = "rm -rf '" + base + "'";
+        (void)system(cmd.c_str());
+        if (!currentProjectDir.empty()) {
+            scene = StudioScene::loadOrCreate(currentProjectDir);
+            animDocCache.clear();
+            activeAnim = AnimDoc{};
+            activeAnimFile.clear();
+        }
+        if (report)
+            appendOutput("Restored " + std::to_string(restored) + " file(s) from the AI backup",
+                         Col::green());
+    }
+    return restored;
+}
+
+// Writes one script through the guard: syntax check, main.obs protection, backup.
+// "main.obs" is never replaced by the AI: its content is stored as an extra module and
+// a single require() line is injected, so the entry point of the template keeps working.
+bool StudioApp::aiWriteScript(const std::string &relIn, const std::string &contentIn,
+                              std::string &err) {
+    std::string rel = relIn;
+    for (char &ch : rel) if (ch == '\\') ch = '/';
+    while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
+    if (rel.empty() || rel.find("..") != std::string::npos) {
+        err = "invalid script path";
+        return false;
+    }
+    std::string content = contentIn;
+    bool isEntry = (rel == "main.obs" || rel == "main.lua");
+    if (isEntry) {
+        ++aiImageSeq;   // reuse the counter for unique module names
+        rel = "scripts/ai_main_" + std::to_string(aiImageSeq) + ".lua";
+        appendOutput("AI: main.obs is protected, stored as " + rel + " and require()d",
+                     Col::muted());
+    }
+    char *e = nullptr;
+    if (!obsidian_check(content.c_str(), rel.c_str(), &e)) {
+        err = std::string(rel) + ": " + (e ? e : "syntax error");
+        if (e) obsidian_free(e);
+        return false;
+    }
+    if (e) obsidian_free(e);
+    aiBackupFile(rel);
+    std::string full = currentProjectDir + "/" + rel;
+    auto slash = full.find_last_of('/');
+    if (slash != std::string::npos) mkdir(full.substr(0, slash).c_str(), 0755);
+    std::ofstream out(full, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        err = "cannot write " + rel;
+        return false;
+    }
+    out << content;
+    out.close();
+    if (isEntry) {
+        std::string module = rel;
+        if (module.size() > 4 && module.compare(module.size() - 4, 4, ".lua") == 0)
+            module = module.substr(0, module.size() - 4);
+        if (module.rfind("scripts/", 0) == 0) module = module.substr(8);
+        aiInjectRequire("scripts." + module);
+    }
+    appendOutput("AI: wrote " + rel + " (" + std::to_string(content.size()) + " bytes, syntax ok)",
+                 Col::green());
+    return true;
+}
+
+// Makes sure main.obs/main.lua loads `module` exactly once, appending the require at the end.
+bool StudioApp::aiInjectRequire(const std::string &module) {
+    std::string rel;
+    if (std::ifstream(currentProjectDir + "/main.obs")) rel = "main.obs";
+    else if (std::ifstream(currentProjectDir + "/main.lua")) rel = "main.lua";
+    else return false;
+    std::string full = currentProjectDir + "/" + rel;
+    std::ifstream in(full, std::ios::binary);
+    if (!in) return false;
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string src = ss.str();
+    in.close();
+    if (src.find("require('" + module + "')") != std::string::npos) return true;
+    std::string line = "\nrequire('" + module + "')\n";
+    std::string merged = src;
+    if (!merged.empty() && merged.back() != '\n') merged.push_back('\n');
+    merged += line;
+    char *e = nullptr;
+    bool ok = obsidian_check(merged.c_str(), rel.c_str(), &e) != 0;
+    if (e) obsidian_free(e);
+    std::string backup = rel + ".before_ai";
+    if (!ok) {
+        // Keep the entry point intact no matter what: the require goes first, after the header.
+        auto firstLine = merged.find('\n');
+        if (firstLine == std::string::npos) return false;
+        appendOutput("AI: entry script left unchanged (require could not be merged)", Col::red());
+        return false;
+    }
+    // Only back up the very first time, so repeated AI turns still undo to the original.
+    if (!std::ifstream(currentProjectDir + "/_ai_backup/" + rel)) aiBackupFile(rel);
+    (void)backup;
+    std::ofstream out(full, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out << merged;
+    out.close();
+    return true;
+}
+
+void StudioApp::onGameSaved(bool ok, const std::string &msg) {
+    appendOutput(msg, ok ? Col::green() : Col::red());
+    aiStatus = msg;
 }
 
 void StudioApp::onAiImageResult(bool ok, const std::string &payload) {
@@ -3797,19 +4079,26 @@ void StudioApp::onAiResult(bool ok, const std::string &content) {
     }
     if (aiPhase == 2 || aiPhase == 3) {        // coder answered
         aiLastRaw = content;
-        if (aiApplyResponse(content)) {
+        aiLastScriptError.clear();
+        bool applied = aiApplyResponse(content);
+        if (applied && aiLastScriptError.empty()) {
             aiBusy = false;
             aiPhase = 0;
             return;
         }
-        if (aiPhase == 3) {                    // second failure: show the raw text
+        std::string reason = !aiLastScriptError.empty()
+            ? ("a script was rejected by the engine parser: " + aiLastScriptError +
+               ". Fix the syntax (indentation blocks, 'func name(args):', no braces, no semicolons)")
+            : "the answer could not be parsed as the JSON object described in the brief";
+        if (aiPhase == 3) {                    // second failure: report and stop
             aiBusy = false;
             aiPhase = 0;
-            aiStatus = "Model answer was not valid JSON";
+            aiStatus = !aiLastScriptError.empty() ? ("Rejected: " + aiLastScriptError)
+                                                  : "Model answer was not valid JSON";
             appendOutput("AI: " + content, Col::text());
             return;
         }
-        aiRepairStep("the answer could not be parsed as the JSON object described in the brief");
+        aiRepairStep(reason);
         return;
     }
     aiBusy = false;
@@ -3859,6 +4148,7 @@ void StudioApp::aiSend() {
     saveActiveScript();
     aiStatus = "Thinking...";
     aiAppliedActions = 0;
+    aiLastScriptError.clear();
     aiPlanText.clear();
     aiLastRaw.clear();
     aiBusy = true;
@@ -4524,22 +4814,28 @@ void StudioApp::buildModal() {
                      aiBusy ? Col::accent() : Col::muted(), mw - pad * 2);
             y += 14 * density;
 
-            float sendW = std::min(120.0f * density, (mw - pad * 4) / 3.0f);
-            addBtn({box.x + pad, y, sendW, 26 * density}, aiBusy ? "Working..." : "Send",
-                   aiBusy ? Col::btn() : Col::btnAct(), Col::text(), 8.8f * density, [this]() {
+            float btnW = (mw - pad * 4) / 4.0f;
+            addBtn({box.x + pad, y, btnW, 26 * density}, aiBusy ? "Wait..." : "Send",
+                   aiBusy ? Col::btn() : Col::btnAct(), Col::text(), 8.4f * density, [this]() {
                        aiPromptFocused = false;
                        if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
                        aiSend();
                    });
-            addBtn({box.x + pad + sendW + pad, y, sendW, 26 * density}, "Clear", Col::btn(),
-                   Col::muted(), 8.4f * density, [this]() {
+            addBtn({box.x + pad + btnW + pad, y, btnW, 26 * density}, "Undo AI", Col::btn(),
+                   Col::accent(), 8.0f * density, [this]() {
+                       int n = restoreAiBackups(true);
+                       aiStatus = n > 0 ? ("Rolled back " + std::to_string(n) + " file(s)")
+                                        : "Nothing to roll back";
+                   });
+            addBtn({box.x + pad + (btnW + pad) * 2, y, btnW, 26 * density}, "Clear", Col::btn(),
+                   Col::muted(), 8.2f * density, [this]() {
                        aiPrompt.clear();
                        aiStatus.clear();
                        aiPlanText.clear();
                    });
-            addBtn({box.x + pad + (sendW + pad) * 2, y,
-                    std::max(40.0f, mw - pad * 2 - (sendW + pad) * 2), 26 * density}, "Close",
-                   Col::btn(), Col::muted(), 8.4f * density, [this]() {
+            addBtn({box.x + pad + (btnW + pad) * 3, y,
+                    std::max(36.0f, mw - pad * 2 - (btnW + pad) * 3), 26 * density}, "Close",
+                   Col::btn(), Col::muted(), 8.2f * density, [this]() {
                        aiPromptFocused = false;
                        if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
                        modal = ModalKind::NONE;

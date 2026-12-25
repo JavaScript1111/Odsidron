@@ -616,3 +616,44 @@ Renderer side: the shadow pass is skipped entirely when shadows are `Off`, the s
 size is a push constant (no hardcoded `1/1024`), soft shadows use 9 taps and fast uses 1 tap, and
 the strength blends the shadow over the lit color. Settings are stored in `<projects>/graphics.json`
 and are read by both the studio and the exported game at start.
+
+## 21. Saving, importing and crash protection
+
+### Game archive
+
+Projects tab (Home, where the project cards are):
+
+- **Save game** packs the open project into `Downloads/ObsidianGames/<name>.obsgame`
+  (a plain zip: `main.obs`, `scene.json`, `scripts/`, `animations/`, `assets/`). Runtime junk
+  (`_ai_backup`, `.play_lock`, `crash.log`) is skipped.
+- **Import game** opens the system picker, accepts `.obsgame` / `.zip`, unpacks it into the
+  projects folder under a free name (`Name`, `Name_2`, ...), strips a single wrapper folder if
+  the archive has one, rejects entries containing `..`, and refuses an archive without
+  `main.obs`/`main.lua` (the half-unpacked folder is removed). The project list refreshes
+  immediately and the game opens like any other project.
+
+### Why Play can no longer take the app down with it
+
+1. **Parser gate.** Every `.obs`/`.lua` file in the project (including `main.obs`) is checked
+   with the engine's own front end, `obsidian_check()`, before the runtime is opened. A syntax
+   error cancels Play and prints `file: line:col: message` instead of feeding broken code to
+   the JIT. AI-written scripts go through the same gate *before* they are saved, and the error
+   is sent back to the model for one automatic repair round.
+2. **`main.obs` is protected.** The AI can never overwrite the entry script. Its code is saved
+   as `scripts/ai_main_N.lua` and a single `require('scripts.ai_main_N')` line is merged into
+   `main.obs` - and that merge is itself parser-checked.
+3. **Backups.** Before the AI replaces any file, the old content is copied to
+   `<project>/_ai_backup/<same path>`. **Undo AI** in the AI sheet copies them back and reloads
+   the scene.
+4. **Crash marker.** Play writes `<project>/.play_lock`; a clean stop removes it. If the studio
+   starts and finds it, the previous session died during Play: the AI backups are restored
+   automatically and the log below is shown.
+5. **Crash log.** `SIGSEGV/SIGBUS/SIGABRT/SIGFPE/SIGILL` are caught by a handler in
+   `native.cpp` that appends `<signal> phase=<breadcrumb>` (and the fault address) to
+   `<projects>/crash.log` and exits cleanly. On the next launch the studio prints that line in
+   Output. Breadcrumbs are `play`, `play_frame`, `ai_apply`, `ai_image`, `export`,
+   `open_project`.
+
+The AI brief also gained hard rules: no `while true`, no unbounded recursion, per-frame work
+only inside connected functions, nil checks before use, scripts under 120 lines, and never
+rewriting `main.obs`.

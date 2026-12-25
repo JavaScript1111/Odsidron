@@ -40,6 +40,8 @@ struct StudioCallbacks {
     std::function<void(const std::string &key, const std::string &model,
                        const std::string &prompt, const std::string &tag)> aiImage;
     std::function<void(const std::string &key)> aiListModels;
+    std::function<void(const std::string &projectName)> saveGame;
+    std::function<void()> importGame;
     std::function<void(const std::string &key)> saveAiKey;
     std::function<std::string()> loadAiKey;
     std::function<void(bool)> setOrientationPortrait;
@@ -61,6 +63,9 @@ struct GraphicsSettings {
     int skyDetail = 1;           // 0 = 12x6 panorama grid, 1 = 32x16, 2 = 48x24
     bool gridInGame = true;      // editor grid + wireframes
 };
+
+// Breadcrumb for the crash handler in native.cpp (async-signal-safe plain buffer).
+void obsidianSetBreadcrumb(const char *what);
 
 class StudioApp {
 public:
@@ -155,6 +160,7 @@ public:
     bool aiPromptFocused = false;
     bool aiBusy = false;
     bool aiKeyLoaded = false;
+    std::string aiLastScriptError;
     int aiAppliedActions = 0;
 
     // APK export settings (Build APK dialog)
@@ -249,6 +255,13 @@ public:
     void applyFont(const std::string &customPath, int family);
     void applyNodeTexture(const std::string &nodeId, const std::string &relPath);
     void setAppIconPath(const std::string &absPath) { exportSettings.iconPath = absPath; }
+    void onGameSaved(bool ok, const std::string &msg);
+    void recoverAfterCrash();
+    bool validateScripts(std::string &firstError);
+    bool aiWriteScript(const std::string &rel, const std::string &content, std::string &err);
+    void aiBackupFile(const std::string &rel);
+    int restoreAiBackups(bool report);
+    bool aiInjectRequire(const std::string &module);
     void onAiResult(bool ok, const std::string &content);
     void onAiModels(const std::string &list);
     void onAiImageResult(bool ok, const std::string &payload);

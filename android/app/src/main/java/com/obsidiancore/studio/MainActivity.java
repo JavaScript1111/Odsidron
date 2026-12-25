@@ -44,8 +44,12 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -84,6 +88,11 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     private final ActivityResultLauncher<String[]> modelPicker =
         registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
             if (uri != null) importNodeModel(uri);
+        });
+
+    private final ActivityResultLauncher<String[]> gameImportPicker =
+        registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+            if (uri != null) importGameArchive(uri);
         });
 
     private final ActivityResultLauncher<String[]> iconPicker =
@@ -627,6 +636,174 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
                      : ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE));
     }
 
+    // ---------------------------------------------------------------------
+    // Game archive: a project folder packed into a .obsgame zip (save) and
+    // unpacked back into the projects folder (import).
+    // ---------------------------------------------------------------------
+    @SuppressWarnings("unused")
+    public void nativeCbSaveGame(String projectName) {
+        new Thread(() -> {
+            try {
+                File proj = new File(store.root, projectName);
+                if (!proj.isDirectory()) throw new IllegalStateException("project not found");
+                File out = new File(getCacheDir(), projectName + ".obsgame");
+                int files = zipFolder(proj, out);
+                String saved = saveToDownloads(out, projectName + ".obsgame");
+                nativeStudioGameResult(true, "Saved " + files + " files to " + saved);
+            } catch (Exception e) {
+                nativeStudioGameResult(false, "Save failed: " + e.getMessage());
+            }
+        }, "ObsidianSaveGame").start();
+    }
+
+    @SuppressWarnings("unused")
+    public void nativeCbImportGame() {
+        runOnUiThread(() -> gameImportPicker.launch(new String[]{
+            "application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"}));
+    }
+
+    private static int zipFolder(File dir, File out) throws Exception {
+        int count = 0;
+        String base = dir.getParentFile().getAbsolutePath() + "/";
+        try (ZipOutputStream zos = new ZipOutputStream(new java.io.BufferedOutputStream(new FileOutputStream(out)))) {
+            ArrayList<File> stack = new ArrayList<>();
+            stack.add(dir);
+            while (!stack.isEmpty()) {
+                File cur = stack.remove(stack.size() - 1);
+                File[] kids = cur.listFiles();
+                if (kids == null) continue;
+                for (File f : kids) {
+                    String name = f.getName();
+                    if (name.equals("_ai_backup") || name.equals(".play_lock") || name.equals("crash.log")) continue;
+                    if (f.isDirectory()) {
+                        stack.add(f);
+                    } else {
+                        String rel = f.getAbsolutePath().substring(base.length());
+                        ZipEntry e = new ZipEntry(rel);
+                        e.setTime(f.lastModified());
+                        zos.putNextEntry(e);
+                        try (FileInputStream in = new FileInputStream(f)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = in.read(buf)) >= 0) zos.write(buf, 0, n);
+                        }
+                        zos.closeEntry();
+                        count++;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    private String saveToDownloads(File src, String name) throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            values.put(MediaStore.Downloads.MIME_TYPE, "application/zip");
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ObsidianGames");
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            Uri item = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (item == null) throw new IllegalStateException("cannot create Downloads entry");
+            try (OutputStream os = getContentResolver().openOutputStream(item);
+                 InputStream in = new FileInputStream(src)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) >= 0) os.write(buf, 0, n);
+            }
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            getContentResolver().update(item, values, null, null);
+            return "Downloads/ObsidianGames/" + name;
+        }
+        File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (dir == null) dir = new File(getFilesDir(), "exports");
+        if (!dir.exists()) dir.mkdirs();
+        File dst = new File(dir, name);
+        try (InputStream in = new FileInputStream(src);
+             OutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+        }
+        return dst.getAbsolutePath();
+    }
+
+    private void importGameArchive(Uri uri) {
+        new Thread(() -> {
+            String baseName = "Imported";
+            try {
+                String display = null;
+                try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0) display = c.getString(idx);
+                    }
+                }
+                if (display != null) {
+                    baseName = display.replaceAll("\\.obsgame$", "").replaceAll("\\.zip$", "");
+                }
+                baseName = baseName.replaceAll("[^A-Za-z0-9_\\-]", "_");
+                if (baseName.isEmpty()) baseName = "Imported";
+                File target = new File(store.root, baseName);
+                int suffix = 2;
+                while (target.exists()) target = new File(store.root, baseName + "_" + (suffix++));
+                if (!target.mkdirs()) throw new IllegalStateException("cannot create project folder");
+
+                int files = 0;
+                String strippedRoot = null;
+                ArrayList<String> names = new ArrayList<>();
+                try (ZipInputStream zis = new ZipInputStream(
+                        new java.io.BufferedInputStream(getContentResolver().openInputStream(uri)))) {
+                    ZipEntry e;
+                    byte[] buf = new byte[65536];
+                    while ((e = zis.getNextEntry()) != null) {
+                        String name = e.getName().replace('\\', '/');
+                        if (name.startsWith("/")) name = name.substring(1);
+                        if (name.contains("..")) { zis.closeEntry(); continue; }
+                        if (e.isDirectory()) { zis.closeEntry(); continue; }
+                        names.add(name);
+                        if (strippedRoot == null) {
+                            int slash = name.indexOf('/');
+                            strippedRoot = slash > 0 ? name.substring(0, slash) : "";
+                        }
+                    }
+                }
+                // Second pass: real extraction (ZipInputStream must be reopened).
+                try (ZipInputStream zis = new ZipInputStream(
+                        new java.io.BufferedInputStream(getContentResolver().openInputStream(uri)))) {
+                    ZipEntry e;
+                    byte[] buf = new byte[65536];
+                    while ((e = zis.getNextEntry()) != null) {
+                        String name = e.getName().replace('\\', '/');
+                        if (name.startsWith("/")) name = name.substring(1);
+                        if (name.contains("..") || e.isDirectory()) { zis.closeEntry(); continue; }
+                        if (!strippedRoot.isEmpty() && name.startsWith(strippedRoot + "/")) {
+                            name = name.substring(strippedRoot.length() + 1);
+                        }
+                        File dst = new File(target, name);
+                        File parent = dst.getParentFile();
+                        if (parent != null && !parent.exists() && !parent.mkdirs())
+                            throw new IllegalStateException("cannot create " + parent.getName());
+                        try (OutputStream os = new FileOutputStream(dst)) {
+                            int n;
+                            while ((n = zis.read(buf)) >= 0) os.write(buf, 0, n);
+                        }
+                        files++;
+                        zis.closeEntry();
+                    }
+                }
+                if (!new File(target, "main.obs").exists() && !new File(target, "main.lua").exists()) {
+                    store.delete(target);
+                    throw new IllegalStateException("archive has no main.obs");
+                }
+                nativeStudioGameResult(true, target.getName() + " (" + files + " files)");
+            } catch (Exception e) {
+                nativeStudioGameResult(false, "Import failed: " + e.getMessage());
+            }
+        }, "ObsidianImportGame").start();
+    }
+
     @SuppressWarnings("unused")
     public void nativeCbCreateProject(String kind, String name) {
         try {
@@ -805,6 +982,7 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     private static native void nativeStudioAiResult(boolean ok, String content);
     private static native void nativeStudioAiModels(String list);
     private static native void nativeStudioAiImage(boolean ok, String payload);
+    private static native void nativeStudioGameResult(boolean ok, String message);
     private static native void nativeStudioApplyModel(String nodeId, String relPath);
     private static native void nativeStudioApkResult(boolean ok, String msg);
     private static native void nativeStudioDestroy();

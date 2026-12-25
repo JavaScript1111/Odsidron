@@ -81,6 +81,16 @@ jobs:
             echo "::error file=${apk}::APK requests REQUEST_INSTALL_PACKAGES"
             exit 1
           fi
+      - name: Verify game archive bridge and script guard
+        working-directory: .
+        shell: bash
+        run: |
+          grep -q 'nativeCbSaveGame' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
+          grep -q 'nativeCbImportGame' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
+          grep -q 'nativeStudioGameResult' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
+          grep -q 'recoverAfterCrash' android/app/src/main/cpp/studio_app.cpp
+          grep -q 'obsidian_check' android/app/src/main/cpp/studio_app.cpp
+          grep -q 'installCrashHandler' android/app/src/main/cpp/native.cpp
       - name: Verify AI model roles
         working-directory: .
         shell: bash

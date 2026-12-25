@@ -1,7 +1,12 @@
 #include <jni.h>
+#include <csignal>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unistd.h>
 #include <vector>
 #include "obsidian_core.h"
 #include "studio_app.hpp"
@@ -18,6 +23,46 @@ std::unique_ptr<StudioApp> g_studio;
 std::mutex g_studioMutex;
 float g_density = 3.0f;
 
+// Crash forensics. The handler runs inside a fault, so it may only touch plain memory and
+// write(2). The breadcrumb tells us which stage was running when the process died; the
+// studio reads crash.log on the next launch (see StudioApp::recoverAfterCrash).
+char g_crashLogPath[512] = {0};
+char g_breadcrumb[64] = "boot";
+
+void writeCrashLog(const char *text, int len) {
+    if (g_crashLogPath[0] == 0) return;
+    int fd = open(g_crashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0) return;
+    (void)!write(fd, text, (size_t)len);
+    close(fd);
+}
+
+void crashHandler(int sig, siginfo_t *info, void *) {
+    char buf[256];
+    int n = 0;
+    const char *name = sig == SIGSEGV ? "SIGSEGV" : sig == SIGBUS ? "SIGBUS"
+                    : sig == SIGABRT ? "SIGABRT" : sig == SIGFPE ? "SIGFPE" : "SIGILL";
+    n += (int)std::snprintf(buf + n, sizeof(buf) - (size_t)n, "%s phase=%s", name, g_breadcrumb);
+    if (info && (sig == SIGSEGV || sig == SIGBUS))
+        n += (int)std::snprintf(buf + n, sizeof(buf) - (size_t)n, " addr=%p", info->si_addr);
+    n += (int)std::snprintf(buf + n, sizeof(buf) - (size_t)n, "\n");
+    if (n > 0) writeCrashLog(buf, n);
+    _exit(3);
+}
+
+void installCrashHandler() {
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = crashHandler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+    sigaction(SIGABRT, &sa, nullptr);
+    sigaction(SIGFPE, &sa, nullptr);
+    sigaction(SIGILL, &sa, nullptr);
+}
+
 std::string fromJava(JNIEnv *env, jstring value) {
     if (!value) return "";
     const char *bytes = env->GetStringUTFChars(value, nullptr);
@@ -33,6 +78,12 @@ JNIEnv *getEnv() {
     return nullptr;
 }
 } // namespace
+
+void obsidianSetBreadcrumb(const char *what) {
+    if (!what) return;
+    std::strncpy(g_breadcrumb, what, sizeof(g_breadcrumb) - 1);
+    g_breadcrumb[sizeof(g_breadcrumb) - 1] = '\0';
+}
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     g_vm = vm;
@@ -218,6 +269,26 @@ Java_com_obsidiancore_studio_MainActivity_nativeStudioInit(
         if (mid) e->CallVoidMethod(g_activity, mid, portrait ? JNI_TRUE : JNI_FALSE);
         e->DeleteLocalRef(cls);
     };
+    g_studio->callbacks.saveGame = [](const std::string &projectName) {
+        JNIEnv *e = getEnv();
+        if (!e || !g_activity) return;
+        jclass cls = e->GetObjectClass(g_activity);
+        jmethodID mid = e->GetMethodID(cls, "nativeCbSaveGame", "(Ljava/lang/String;)V");
+        if (mid) {
+            jstring jn = e->NewStringUTF(projectName.c_str());
+            e->CallVoidMethod(g_activity, mid, jn);
+            e->DeleteLocalRef(jn);
+        }
+        e->DeleteLocalRef(cls);
+    };
+    g_studio->callbacks.importGame = []() {
+        JNIEnv *e = getEnv();
+        if (!e || !g_activity) return;
+        jclass cls = e->GetObjectClass(g_activity);
+        jmethodID mid = e->GetMethodID(cls, "nativeCbImportGame", "()V");
+        if (mid) e->CallVoidMethod(g_activity, mid);
+        e->DeleteLocalRef(cls);
+    };
     g_studio->callbacks.createProject = [](const std::string &kind, const std::string &name) {
         JNIEnv *e = getEnv();
         if (!e || !g_activity) return;
@@ -296,6 +367,15 @@ Java_com_obsidiancore_studio_MainActivity_nativeStudioInit(
         e->DeleteLocalRef(cls);
     };
 
+    {
+        std::string root = fromJava(env, projectsRoot);
+        if (!root.empty() && root.size() < sizeof(g_crashLogPath) - 32) {
+            std::string path = root + "/crash.log";
+            std::strncpy(g_crashLogPath, path.c_str(), sizeof(g_crashLogPath) - 1);
+            g_crashLogPath[sizeof(g_crashLogPath) - 1] = '\0';
+        }
+        installCrashHandler();
+    }
     g_studio->init(fromJava(env, projectsRoot), fromJava(env, initialProj), is3D == JNI_TRUE,
                    fam, sz, theme, tabs, lineNums == JNI_TRUE, fromJava(env, customFont));
 }
@@ -351,6 +431,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_obsidiancore_studio_MainActivity_nativeStudioAiResult(JNIEnv *env, jclass, jboolean ok, jstring jContent) {
     std::lock_guard<std::mutex> lk(g_studioMutex);
     if (g_studio) g_studio->onAiResult(ok == JNI_TRUE, fromJava(env, jContent));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_obsidiancore_studio_MainActivity_nativeStudioGameResult(JNIEnv *env, jclass, jboolean ok, jstring jMsg) {
+    std::lock_guard<std::mutex> lk(g_studioMutex);
+    if (g_studio) g_studio->onGameSaved(ok == JNI_TRUE, fromJava(env, jMsg));
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -461,6 +547,15 @@ Java_com_obsidiancore_studio_GamePlayerActivity_nativePlayerInit(
         if (mid) e->CallVoidMethod(g_activity, mid, portrait ? JNI_TRUE : JNI_FALSE);
         e->DeleteLocalRef(cls);
     };
+    {
+        std::string root = fromJava(env, projectsRoot);
+        if (!root.empty() && root.size() < sizeof(g_crashLogPath) - 32) {
+            std::string path = root + "/crash.log";
+            std::strncpy(g_crashLogPath, path.c_str(), sizeof(g_crashLogPath) - 1);
+            g_crashLogPath[sizeof(g_crashLogPath) - 1] = '\0';
+        }
+        installCrashHandler();
+    }
     g_studio->initPlayer(fromJava(env, projectsRoot), fromJava(env, projName), is3D == JNI_TRUE);
 }
 
