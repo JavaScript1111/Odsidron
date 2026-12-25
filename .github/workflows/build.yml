@@ -126,7 +126,7 @@ jobs:
       - name: Verify exported APK icon and assets
         shell: bash
         run: |
-          unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "res/mipmap.*/ic_launcher.png"
+          grep -qE "application-icon-[0-9]+:" /tmp/game_badging.txt
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_project/main.obs"
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_meta.json"
       - name: Verify exported APK declares no install-packages

@@ -57,6 +57,7 @@ final class ApkBuilder {
         String versionName = "1.0.0";
         int versionCode = 1;
         String iconPath;      // absolute path of a PNG/JPG chosen by the user
+        byte[] iconPng;       // already encoded PNG (takes precedence over iconPath)
         String keyAlias;      // empty -> the studio release identity
         String keyPassword;   // used when keyAlias is set (PKCS12 keystore)
     }
@@ -149,9 +150,6 @@ final class ApkBuilder {
                 byte[] data = readAll(baseZip.getInputStream(ze));
                 if (name.equals("AndroidManifest.xml")) {
                     data = patchManifestAxml(data, pkgId, safeAppName, versionName, versionCode);
-                } else if (opts.iconPath != null && !opts.iconPath.trim().isEmpty() && isLauncherIconEntry(name)) {
-                    byte[] icon = IconBuilder.png(new File(opts.iconPath.trim()));
-                    if (icon != null) data = icon;
                 }
                 int align = 0;
                 boolean stored = false;
@@ -166,6 +164,27 @@ final class ApkBuilder {
                     align = 4;
                 }
                 items.put(name, new ZipItem(name, data, stored, align));
+            }
+        }
+
+        // 2b. Launcher icon: replace the mipmap files the manifest actually points at.
+        if (opts.iconPng != null || (opts.iconPath != null && !opts.iconPath.trim().isEmpty())) {
+            byte[] icon = opts.iconPng != null ? opts.iconPng : IconBuilder.png(new File(opts.iconPath.trim()));
+            if (icon != null) {
+                java.util.LinkedHashSet<String> iconEntries = new java.util.LinkedHashSet<>();
+                for (String name : items.keySet()) {
+                    if (isLauncherIconEntry(name)) iconEntries.add(name);
+                }
+                ZipItem arscItem = items.get("resources.arsc");
+                if (arscItem != null) {
+                    try {
+                        iconEntries.addAll(findLauncherIconEntries(arscItem.raw));
+                    } catch (Exception ignored) {
+                    }
+                }
+                for (String name : iconEntries) {
+                    if (items.containsKey(name)) items.put(name, new ZipItem(name, icon, false, 0));
+                }
             }
         }
 
@@ -593,6 +612,106 @@ final class ApkBuilder {
         if (!name.endsWith(".png") && !name.endsWith(".webp")) return false;
         String base = name.substring(name.lastIndexOf('/') + 1);
         return base.startsWith("ic_launcher");
+    }
+
+    // Android binary resources: maps mipmap/ic_launcher (and ic_launcher_round) entries to
+    // the zip paths that hold their pixels. AGP is free to rewrite those paths, so the
+    // path has to come from the table instead of being guessed.
+    static java.util.LinkedHashSet<String> findLauncherIconEntries(byte[] arsc) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        if (arsc == null || arsc.length < 12) return out;
+        int rootSize = readI32(arsc, 4);
+        int fileSize = Math.min(arsc.length, rootSize > 0 ? rootSize : arsc.length);
+
+        String[] globalStrings = new String[0];
+        int off = readU16(arsc, 2); // headerSize of the table header
+        while (off + 8 <= fileSize) {
+            int type = readU16(arsc, off);
+            int headerSize = readU16(arsc, off + 2);
+            int size = readI32(arsc, off + 4);
+            if (size <= 0 || off + size > fileSize) break;
+            if (type == 0x0001) {
+                globalStrings = readStringPool(arsc, off);
+            } else if (type == 0x0200) {
+                collectPackageIcons(arsc, off, headerSize, size, globalStrings, out);
+            }
+            off += size;
+        }
+        return out;
+    }
+
+    private static void collectPackageIcons(byte[] arsc, int pkgOff, int pkgHeaderSize, int pkgSize,
+                                            String[] globalStrings, java.util.LinkedHashSet<String> out) {
+        int typeStringsOff = readI32(arsc, pkgOff + 268);
+        int keyStringsOff = readI32(arsc, pkgOff + 276);
+        String[] typeStrings = (typeStringsOff > 0 && pkgOff + typeStringsOff + 8 <= arsc.length)
+            ? readStringPool(arsc, pkgOff + typeStringsOff) : new String[0];
+        String[] keyStrings = (keyStringsOff > 0 && pkgOff + keyStringsOff + 8 <= arsc.length)
+            ? readStringPool(arsc, pkgOff + keyStringsOff) : new String[0];
+
+        int end = pkgOff + pkgSize;
+        int off = pkgOff + pkgHeaderSize;
+        while (off + 8 <= end) {
+            int type = readU16(arsc, off);
+            int headerSize = readU16(arsc, off + 2);
+            int size = readI32(arsc, off + 4);
+            if (size <= 0 || off + size > end) break;
+            if (type == 0x0201 && headerSize >= 24) { // RES_TABLE_TYPE
+                int typeId = arsc[off + 8] & 0xFF;
+                int entryCount = readI32(arsc, off + 12);
+                int entriesStart = readI32(arsc, off + 16);
+                String typeName = (typeId - 1 >= 0 && typeId - 1 < typeStrings.length) ? typeStrings[typeId - 1] : "";
+                boolean iconType = "mipmap".equals(typeName) || "drawable".equals(typeName) || "drawable-nodpi".equals(typeName);
+                if (iconType) {
+                    for (int i = 0; i < entryCount; i++) {
+                        int entryOff = readI32(arsc, off + headerSize + i * 4);
+                        if (entryOff == -1) continue;
+                        int e = off + entriesStart + entryOff;
+                        if (e + 8 > end) continue;
+                        int entrySize = readU16(arsc, e);
+                        int flags = readU16(arsc, e + 2);
+                        if ((flags & 0x0001) != 0) continue; // complex/bag entry
+                        int keyIdx = readI32(arsc, e + 4);
+                        if (keyIdx < 0 || keyIdx >= keyStrings.length) continue;
+                        String keyName = keyStrings[keyIdx];
+                        if (keyName == null || !keyName.startsWith("ic_launcher")) continue;
+                        int valOff = e + Math.max(entrySize, 8);
+                        if (valOff + 8 > end) continue;
+                        int dataType = arsc[valOff + 3] & 0xFF;
+                        if (dataType != 0x03) continue; // TYPE_STRING
+                        int data = readI32(arsc, valOff + 4);
+                        if (data < 0 || data >= globalStrings.length) continue;
+                        if (globalStrings[data] != null) out.add(globalStrings[data]);
+                    }
+                }
+            }
+            off += size;
+        }
+    }
+
+    private static String[] readStringPool(byte[] data, int poolOff) {
+        int headerSize = readU16(data, poolOff + 2);
+        int chunkSize = readI32(data, poolOff + 4);
+        int count = readI32(data, poolOff + 8);
+        int flags = readI32(data, poolOff + 16);
+        int stringsStart = readI32(data, poolOff + 20);
+        boolean isUtf8 = (flags & 0x100) != 0;
+        String[] out = new String[Math.max(0, count)];
+        int offsetsBase = poolOff + headerSize;
+        int stringsBase = poolOff + stringsStart;
+        int limit = Math.min(data.length, poolOff + Math.max(0, chunkSize));
+        for (int i = 0; i < count; i++) {
+            if (offsetsBase + i * 4 + 4 > limit) break;
+            int rel = readI32(data, offsetsBase + i * 4);
+            int p = stringsBase + rel;
+            if (p < 0 || p >= limit) continue;
+            try {
+                out[i] = isUtf8 ? decodeAxmlUtf8(data, p) : decodeAxmlUtf16(data, p);
+            } catch (RuntimeException ignored) {
+                out[i] = null;
+            }
+        }
+        return out;
     }
 
     static final class SigningIdentity {
