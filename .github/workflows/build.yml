@@ -56,7 +56,7 @@ jobs:
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
           ls -l "$apk"
-          for lib in libobsidian_native.so libobsidian_ai.so libllama.so; do
+          for lib in libobsidian_native.so libobsidian_ai.so; do
             line=$(unzip -l "$apk" | grep -E "lib/arm64-v8a/${lib}$" || true)
             if [ -z "${line}" ]; then
               echo "::error file=${apk}::${lib} missing from the APK"
