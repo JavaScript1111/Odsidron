@@ -4003,7 +4003,7 @@ void StudioApp::aiSaveChat() {
     for (size_t i = 0; i < aiChatLog.size(); ++i) {
         json += "  {\"role\":\"";
         json += aiChatLog[i].user ? "user" : "assistant";
-        json += "\",\"text\":\"" + MiniJson::esc(aiChatLog[i].text) + "\"}";
+        json += "\",\"text\":" + MiniJson::esc(aiChatLog[i].text) + "}";
         if (i + 1 < aiChatLog.size()) json += ",";
         json += "\n";
     }
@@ -4045,7 +4045,7 @@ std::string StudioApp::aiBuildMessages(const std::string &extraSystem) {
     std::string system = aiEngineBrief();
     system += "\n\n" + aiProjectContext();
     if (!extraSystem.empty()) system += "\n\n" + extraSystem;
-    std::string json = "[{\"role\":\"system\",\"content\":\"" + MiniJson::esc(system) + "\"}";
+    std::string json = "[{\"role\":\"system\",\"content\":" + MiniJson::esc(system) + "}";
     size_t start = aiChatLog.size() > 20 ? aiChatLog.size() - 20 : 0;
     for (size_t i = start; i < aiChatLog.size(); ++i) {
         const AiMsg &m = aiChatLog[i];
@@ -4054,7 +4054,7 @@ std::string StudioApp::aiBuildMessages(const std::string &extraSystem) {
         if (text.size() > limit) text = text.substr(0, limit) + "\n...";
         json += ",{\"role\":\"";
         json += m.user ? "user" : "assistant";
-        json += "\",\"content\":\"" + MiniJson::esc(text) + "\"}";
+        json += "\",\"content\":" + MiniJson::esc(text) + "}";
     }
     json += "]";
     return json;

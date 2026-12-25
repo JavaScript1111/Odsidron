@@ -647,3 +647,13 @@ viewport, controlled from Settings -> Graphics / Shaders:
 
 Both are stored in `<projects>/graphics.json` (`showFps`, `showConsole`) and apply to the studio
 and the exported game alike.
+
+### 19.1 Fixed: "Unterminated object at character 31"
+
+`MiniJson::esc()` returns a **quoted** string (it adds the surrounding `"` itself). The chat
+composer wrapped it in another pair, so every request looked like
+`"content":""YOU ARE ..."` - an empty string followed by garbage, which `org.json` rejected
+before the request ever left the device. The same mistake broke `<project>/ai_chat.json`.
+Both places now concatenate `esc()` directly, and `android/tests/test_ai_json.cpp` (CI step
+**Verify AI chat JSON**) builds a messages array and a chat log from text containing quotes,
+tabs, backslashes and Cyrillic and checks that they round-trip through `MiniJson::parse`.
