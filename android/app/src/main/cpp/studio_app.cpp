@@ -286,6 +286,8 @@ void StudioApp::loadGraphics() {
             gfx.cullDistance = std::max(0.0f, (float)j.d("cullDistance", gfx.cullDistance));
             gfx.skyDetail = std::clamp((int)j.d("skyDetail", gfx.skyDetail), 0, 2);
             if (j.get("gridInGame")) gfx.gridInGame = j.bl("gridInGame", gfx.gridInGame);
+            if (j.get("showFps")) gfx.showFps = j.bl("showFps", gfx.showFps);
+            if (j.get("showConsole")) gfx.showConsole = j.bl("showConsole", gfx.showConsole);
         }
     }
     StudioScene::meshDetailScale = gfx.meshDetail == 0 ? 0.5f : (gfx.meshDetail == 2 ? 1.5f : 1.0f);
@@ -296,9 +298,10 @@ void StudioApp::saveGraphics() {
     std::snprintf(buf, sizeof(buf),
                   "{\n  \"preset\": %d,\n  \"shadowMode\": %d,\n  \"shadowStrength\": %.2f,\n"
                   "  \"meshDetail\": %d,\n  \"cullDistance\": %.1f,\n  \"skyDetail\": %d,\n"
-                  "  \"gridInGame\": %s\n}\n",
+                  "  \"gridInGame\": %s,\n  \"showFps\": %s,\n  \"showConsole\": %s\n}\n",
                   gfx.preset, gfx.shadowMode, gfx.shadowStrength, gfx.meshDetail,
-                  gfx.cullDistance, gfx.skyDetail, gfx.gridInGame ? "true" : "false");
+                  gfx.cullDistance, gfx.skyDetail, gfx.gridInGame ? "true" : "false",
+                  gfx.showFps ? "true" : "false", gfx.showConsole ? "true" : "false");
     std::ofstream out(projectsRoot + "/graphics.json", std::ios::trunc);
     if (out) out << buf;
     StudioScene::meshDetailScale = gfx.meshDetail == 0 ? 0.5f : (gfx.meshDetail == 2 ? 1.5f : 1.0f);
@@ -747,6 +750,14 @@ void StudioApp::execCommand(const std::string &cmd) {
 
 void StudioApp::step(float dt) {
     gltfLiveAnimTime += dt;
+    gameTime += dt;
+    ++fpsFrameCount;
+    fpsAccum += dt;
+    if (fpsAccum >= 0.25f) {
+        fpsValue = (float)fpsFrameCount / fpsAccum;
+        fpsFrameCount = 0;
+        fpsAccum = 0.0f;
+    }
     animAutoKeySaveTimer += dt;
     if (animAutoKeyDirty && animAutoKeySaveTimer > 0.3f) {
         animAutoKeyDirty = false;
@@ -762,10 +773,14 @@ void StudioApp::step(float dt) {
             JsonVal res = MiniJson::parse(raw);
             obsidian_free(raw);
             std::string out = res.s("output");
-            if (!out.empty()) appendOutput(out, Col::text());
+            if (!out.empty()) {
+                appendOutput(out, Col::text());
+                pushGameConsole(out, false);
+            }
             std::string err = res.s("error");
             if (!err.empty()) {
                 appendOutput(err, Col::red());
+                pushGameConsole(err, true);
                 stopSim();
                 return;
             }
@@ -1515,6 +1530,7 @@ void StudioApp::buildFrame(float w, float h, float d) {
             }
         }
         if (runningLua) renderLuaDrawOverlay(rViewport, false);
+        if (playerOnly || runningLua || !gameConsole.empty()) renderGameOverlay(rViewport);
         if (!isPlayingFull) {
             std::string badge = "3D";
             float bw = font.measureWidth(badge, 10.0f * density) + 12.0f * density;
@@ -1524,6 +1540,7 @@ void StudioApp::buildFrame(float w, float h, float d) {
         }
     } else {
         build2DScene(rViewport);
+        if (playerOnly || runningLua || !gameConsole.empty()) renderGameOverlay(rViewport);
     }
 
     if (isPlayingFull || playerOnly) {
@@ -2023,6 +2040,7 @@ void StudioApp::buildTopRibbon() {
                 aiKeyLoaded = true;
                 if (callbacks.loadAiKey) aiKey = callbacks.loadAiKey();
             }
+            if (aiChatProject != currentProjectName) aiLoadChat();
             if (currentIs3D) scene.saveToFile(currentProjectDir + "/scene.json");
             aiPromptFocused = false;
             modal = ModalKind::AI;
@@ -3197,6 +3215,9 @@ std::string StudioApp::aiEngineBrief() const {
 which the user is running right now). You do not describe what the user COULD do: you DO it by
 returning actions that the studio executes immediately on the open project.
 The user writes in Russian or English. Answer in the user's language, briefly (1-4 sentences).
+This is a CONTINUING CHAT: you receive the whole conversation, so remember what was asked and
+what you already did. When the user says "ещё", "сделай больше", "исправь это" - continue from
+the earlier messages instead of starting over, and reuse the names you created before.
 
 ================ ANSWER FORMAT (MANDATORY) ================
 Return EXACTLY ONE JSON object and nothing else - no markdown, no code fences, no comments:
@@ -3306,8 +3327,6 @@ WHAT LOOKS GOOD (use this knowledge, do not invent effects)
  "tracks":[{"node":"Wall","name":"Wall","keys":[
    {"t":0.0,"px":0,"py":2,"pz":0,"rx":0,"ry":0,"rz":0,"sx":8,"sy":4,"sz":1},
    {"t":1.14,"px":0,"py":4,"pz":0,"rx":0,"ry":180,"rz":0,"sx":8,"sy":4,"sz":1}]}]}
-{"op":"image","prompt":"front view of a stone wall texture, seamless, photorealistic",
- "path":"assets/wall.png","node":"Wall"}      // node optional; "target":"sky" for a panorama
 {"op":"cmd","cmd":"print(#world:GetChildren())"}   // ONE Obsidronium statement in the engine console
 
 Keyframe fields: t seconds, p* position, r* rotation degrees, s* size. Keys are snapped to 1/fps.
@@ -3355,11 +3374,12 @@ io.open(path,"r") reads project relative files; fs.* gives file helpers; time.no
 ================ WORKFLOW YOU MUST FOLLOW ================
 1. Read the PROJECT CONTEXT in the user message. Reuse existing names and ids. Never add a second
    node with an existing name.
-2. Plan in your head: what nodes, which scripts, which clips, which images.
+2. Decide what nodes, which scripts and which clips are needed.
 3. Emit the minimal number of complete actions. A script or clip action must be the whole file.
 4. If the request needs motion, prefer an animation clip ("anim") for canned moves and a script
    only for logic (input, collisions, spawning). Both may be used together.
-5. If the request needs a texture/panorama/picture, use op "image" with a detailed English prompt.
+5. If the request needs a texture or a panorama, look at the existing files listed in the project
+   context and bind one with "skyTexture" / a texture path. Picture generation does not exist.
 6. If something cannot be done, still do the closest thing and explain it in "say".
 7. Never add permissions, network access, installs or ads to the game.
 8. Never emit em dashes, curly quotes or non-ASCII punctuation inside code.
@@ -3409,20 +3429,6 @@ std::string StudioApp::asciiOnly(const std::string &in) {
     return out;
 }
 
-std::string StudioApp::aiModelFor(int role) const {
-    if (role == 0) return aiModelPlan;
-    if (role == 2) return aiModelImage;
-    return aiModelCode;
-}
-
-void StudioApp::aiSetModelFor(int role, const std::string &id) {
-    if (role == 0) aiModelPlan = id;
-    else if (role == 2) aiModelImage = id;
-    else aiModelCode = id;
-}
-
-// Everything the models need to know about the current project: the live tree, the files and
-// the source of the important scripts (so they edit instead of inventing).
 std::string StudioApp::aiProjectContext() {
     std::string ctx = "PROJECT CONTEXT\nname: " + currentProjectName +
                       (currentIs3D ? "\ntype: 3D\n" : "\ntype: 2D\n");
@@ -3611,6 +3617,7 @@ bool StudioApp::aiApplyAction(const JsonVal &a) {
         camTargetX = parent->children.back().posX;
         camTargetY = parent->children.back().posY;
         camTargetZ = parent->children.back().posZ;
+        aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("add ") + cls + " '" + addedName + "'";
         appendOutput("AI: added " + cls + " '" + addedName + "'", Col::green());
         return true;
     }
@@ -3618,6 +3625,7 @@ bool StudioApp::aiApplyAction(const JsonVal &a) {
         SceneNode *n = aiFindNode(a.s("node", ""));
         if (!n) return false;
         aiApplyProps(*n, a);
+        aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("set ") + n->name;
         appendOutput("AI: updated '" + n->name + "'", Col::green());
         return true;
     }
@@ -3631,6 +3639,7 @@ bool StudioApp::aiApplyAction(const JsonVal &a) {
             kids.erase(std::remove_if(kids.begin(), kids.end(),
                                       [&](const SceneNode &c) { return c.id == id; }), kids.end());
             if (selectedId == id) selectedId.clear();
+            aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("delete ") + name;
             appendOutput("AI: deleted '" + name + "'", Col::green());
             return true;
         }
@@ -3702,24 +3711,9 @@ bool StudioApp::aiApplyAction(const JsonVal &a) {
         activeAnim = doc;
         animTrackIdx = 0;
         animTime = 0.0f;
+        aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("anim ") + rel;
         appendOutput("AI: animation " + rel + " (" + std::to_string(doc.tracks.size()) +
                          " tracks, " + std::to_string(doc.fps) + " fps)", Col::green());
-        return true;
-    }
-    if (op == "image") {
-        AiImageJob job;
-        job.prompt = a.s("prompt", "");
-        if (job.prompt.empty()) return false;
-        job.target = a.s("target", "");
-        std::string nodeRef = a.s("node", "");
-        if (job.target.empty() && !nodeRef.empty()) job.target = nodeRef;
-        job.path = a.s("path", "");
-        if (job.path.empty()) {
-            ++aiImageSeq;
-            job.path = "assets/ai_image_" + std::to_string(aiImageSeq) + ".png";
-        }
-        appendOutput("AI: image queued -> " + job.path, Col::accent());
-        aiImageQueue.push_back(std::move(job));
         return true;
     }
     if (op == "cmd") {
@@ -3748,10 +3742,13 @@ bool StudioApp::aiApplyResponse(const std::string &content) {
         j = MiniJson::parse(text.substr(first, last - first + 1));
     if (j.type != JsonVal::J_OBJ) return false;
 
-    std::string say = j.s("say", "");
-    if (!say.empty()) appendOutput("AI: " + asciiOnly(say), Col::accent());
+    std::string say = asciiOnly(j.s("say", ""));
+    if (!say.empty()) appendOutput("AI: " + say, Col::accent());
+    aiActionSummary.clear();
     int applied = 0, failed = 0;
+    int total = 0;
     if (const JsonVal *acts = j.get("actions"); acts && acts->type == JsonVal::J_ARR) {
+        total = (int)acts->arr.size();
         for (const auto &a : acts->arr) {
             if (aiApplyAction(a)) ++applied;
             else ++failed;
@@ -3765,46 +3762,16 @@ bool StudioApp::aiApplyResponse(const std::string &content) {
     }
     aiStatus = "Applied " + std::to_string(applied) + " action" + (applied == 1 ? "" : "s");
     if (failed > 0) aiStatus += ", " + std::to_string(failed) + " skipped";
-    if (!aiImageQueue.empty()) aiPumpImages();
+    // The chat remembers what the model did, not the raw JSON: that keeps the next turn
+    // cheap while still telling the model which files and nodes it created.
+    std::string memory = say;
+    if (!aiActionSummary.empty()) {
+        memory += (memory.empty() ? "" : "\n");
+        memory += "[done: " + aiActionSummary + "]";
+    }
+    if (memory.empty()) memory = total > 0 ? "[no action was applied]" : "[answer]";
+    aiPushMsg(false, memory);
     return true;
-}
-
-void StudioApp::aiPumpImages() {
-    if (aiImageQueue.empty()) return;
-    if (!callbacks.aiImage) {
-        aiImageQueue.clear();
-        aiStatus += " (image bridge unavailable)";
-        return;
-    }
-    aiImageCurrent = aiImageQueue.front();
-    aiImageQueue.erase(aiImageQueue.begin());
-    aiStatus = "Drawing " + aiImageCurrent.path + "...";
-    callbacks.aiImage(aiKey, aiModelImage, aiImageCurrent.prompt, aiImageCurrent.path);
-}
-
-static std::string b64Decode(const std::string &in) {
-    auto val = [](char c) -> int {
-        if (c >= 'A' && c <= 'Z') return c - 'A';
-        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-        if (c >= '0' && c <= '9') return c - '0' + 52;
-        if (c == '+' || c == '-') return 62;
-        if (c == '/' || c == '_') return 63;
-        return -1;
-    };
-    std::string out;
-    out.reserve(in.size() * 3 / 4 + 4);
-    int buf = 0, bits = 0;
-    for (char c : in) {
-        int v = val(c);
-        if (v < 0) continue;
-        buf = (buf << 6) | v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back((char)((buf >> bits) & 0xFF));
-        }
-    }
-    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -3930,8 +3897,9 @@ bool StudioApp::aiWriteScript(const std::string &relIn, const std::string &conte
     std::string content = contentIn;
     bool isEntry = (rel == "main.obs" || rel == "main.lua");
     if (isEntry) {
-        ++aiImageSeq;   // reuse the counter for unique module names
-        rel = "scripts/ai_main_" + std::to_string(aiImageSeq) + ".lua";
+        static int entrySeq = 0;
+        ++entrySeq;
+        rel = "scripts/ai_main_" + std::to_string(entrySeq) + ".lua";
         appendOutput("AI: main.obs is protected, stored as " + rel + " and require()d",
                      Col::muted());
     }
@@ -3960,6 +3928,8 @@ bool StudioApp::aiWriteScript(const std::string &relIn, const std::string &conte
         if (module.rfind("scripts/", 0) == 0) module = module.substr(8);
         aiInjectRequire("scripts." + module);
     }
+    aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("script ") + rel;
+    pushGameConsole("AI wrote " + rel, false);
     appendOutput("AI: wrote " + rel + " (" + std::to_string(content.size()) + " bytes, syntax ok)",
                  Col::green());
     return true;
@@ -4009,103 +3979,223 @@ void StudioApp::onGameSaved(bool ok, const std::string &msg) {
     aiStatus = msg;
 }
 
-void StudioApp::onAiImageResult(bool ok, const std::string &payload) {
-    if (!ok) {
-        aiStatus = "Image error: " + payload;
-        appendOutput("AI image error: " + payload, Col::red());
-        aiPumpImages();
+// ---------------------------------------------------------------------------
+// Chat memory
+// ---------------------------------------------------------------------------
+void StudioApp::aiPushMsg(bool user, const std::string &textIn) {
+    if (textIn.empty()) return;
+    std::string text = textIn;
+    const size_t limit = user ? 4000 : 3000;
+    if (text.size() > limit) text = text.substr(0, limit) + "\n...";
+    AiMsg m;
+    m.user = user;
+    m.text = text;
+    aiChatLog.push_back(std::move(m));
+    if (aiChatLog.size() > 60)
+        aiChatLog.erase(aiChatLog.begin(), aiChatLog.begin() + (aiChatLog.size() - 60));
+    aiChatScroll = 0;
+    aiSaveChat();
+}
+
+void StudioApp::aiSaveChat() {
+    if (currentProjectDir.empty()) return;
+    std::string json = "[\n";
+    for (size_t i = 0; i < aiChatLog.size(); ++i) {
+        json += "  {\"role\":\"";
+        json += aiChatLog[i].user ? "user" : "assistant";
+        json += "\",\"text\":\"" + MiniJson::esc(aiChatLog[i].text) + "\"}";
+        if (i + 1 < aiChatLog.size()) json += ",";
+        json += "\n";
+    }
+    json += "]\n";
+    std::ofstream out(currentProjectDir + "/ai_chat.json", std::ios::trunc);
+    if (out) out << json;
+    aiChatProject = currentProjectName;
+}
+
+void StudioApp::aiLoadChat() {
+    aiChatLog.clear();
+    aiChatScroll = 0;
+    aiChatProject = currentProjectName;
+    if (currentProjectDir.empty()) return;
+    std::ifstream in(currentProjectDir + "/ai_chat.json");
+    if (!in) return;
+    std::stringstream ss;
+    ss << in.rdbuf();
+    JsonVal j = MiniJson::parse(ss.str());
+    if (j.type != JsonVal::J_ARR) return;
+    for (const auto &m : j.arr) {
+        if (m.type != JsonVal::J_OBJ) continue;
+        AiMsg msg;
+        msg.user = m.s("role", "assistant") == "user";
+        msg.text = m.s("text", "");
+        if (!msg.text.empty()) aiChatLog.push_back(std::move(msg));
+    }
+}
+
+void StudioApp::aiClearChat() {
+    aiChatLog.clear();
+    aiChatScroll = 0;
+    aiStatus.clear();
+    aiSaveChat();
+}
+
+// The whole conversation plus a fresh project snapshot, as an OpenRouter messages array.
+std::string StudioApp::aiBuildMessages(const std::string &extraSystem) {
+    std::string system = aiEngineBrief();
+    system += "\n\n" + aiProjectContext();
+    if (!extraSystem.empty()) system += "\n\n" + extraSystem;
+    std::string json = "[{\"role\":\"system\",\"content\":\"" + MiniJson::esc(system) + "\"}";
+    size_t start = aiChatLog.size() > 20 ? aiChatLog.size() - 20 : 0;
+    for (size_t i = start; i < aiChatLog.size(); ++i) {
+        const AiMsg &m = aiChatLog[i];
+        std::string text = m.text;
+        size_t limit = m.user ? 4000 : 2500;
+        if (text.size() > limit) text = text.substr(0, limit) + "\n...";
+        json += ",{\"role\":\"";
+        json += m.user ? "user" : "assistant";
+        json += "\",\"content\":\"" + MiniJson::esc(text) + "\"}";
+    }
+    json += "]";
+    return json;
+}
+
+void StudioApp::aiRequest(const std::string &extraSystem) {
+    if (!callbacks.aiChat) {
+        aiBusy = false;
+        aiStatus = "Network bridge unavailable";
         return;
     }
-    std::string path = aiImageCurrent.path;
-    std::string target = aiImageCurrent.target;
-    if (path.empty()) {
-        ++aiImageSeq;
-        path = "assets/ai_image_" + std::to_string(aiImageSeq) + ".png";
-    }
-    std::string full = currentProjectDir + "/" + path;
-    auto slash = full.find_last_of('/');
-    if (slash != std::string::npos) mkdir(full.substr(0, slash).c_str(), 0755);
-    std::string png = b64Decode(payload);
-    if (png.size() < 8) {
-        aiStatus = "Image decode failed";
-        appendOutput("AI: image decode failed (" + std::to_string(png.size()) + " bytes)", Col::red());
-        aiPumpImages();
-        return;
-    }
-    std::ofstream out(full, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        aiStatus = "Cannot write " + path;
-        aiPumpImages();
-        return;
-    }
-    out.write(png.data(), (std::streamsize)png.size());
-    out.close();
-    appendOutput("AI: image saved " + path + " (" + std::to_string(png.size()) + " bytes)", Col::green());
-    if (target == "sky" || target == "Sky" || target == "environment") {
-        if (auto *env = scene.findEnvironment()) {
-            env->skyTexture = path;
-            loadSkyTexture(path);
-            scene.saveToFile(currentProjectDir + "/scene.json");
-            appendOutput("AI: panorama applied to the sky", Col::green());
+    obsidianSetBreadcrumb("ai_chat");
+    callbacks.aiChat(aiKey, aiModel, aiBuildMessages(extraSystem));
+}
+
+// Wraps the conversation and paints the visible page. Scrolling is measured in lines from
+// the newest message, so the newest answer is always on screen after a reply.
+void StudioApp::renderAiChat(float x, float y, float w, float h, float pxSize) {
+    struct Line { std::string text; uint32_t col; bool user; };
+    std::vector<Line> lines;
+    float maxW = w - 22.0f * density;
+    for (const auto &m : aiChatLog) {
+        std::string body = (m.user ? "> " : "") + m.text;
+        uint32_t col = m.user ? Col::accent() : Col::text();
+        std::string cur;
+        for (size_t i = 0; i < body.size(); ++i) {
+            char ch = body[i];
+            bool brk = (ch == '\n');
+            if (!brk && font.measureWidth(cur + ch, pxSize) > maxW) brk = true;
+            if (brk) {
+                lines.push_back({cur, col, m.user});
+                cur.clear();
+                if (ch == '\n') continue;
+            }
+            cur.push_back(ch);
         }
-    } else if (!target.empty()) {
-        if (SceneNode *n = aiFindNode(target)) {
-            n->texturePath = path;
-            applyNodeTexture(n->id, path);
-            scene.saveToFile(currentProjectDir + "/scene.json");
-            appendOutput("AI: texture applied to '" + n->name + "'", Col::green());
-        }
+        if (!cur.empty()) lines.push_back({cur, col, m.user});
+        lines.push_back({"", Col::muted(), false});
     }
-    aiStatus = "Image ready: " + path;
-    aiPumpImages();
+    if (aiBusy) lines.push_back({"... thinking", Col::accent(), false});
+
+    float lineH = pxSize + 3.0f * density;
+    int visible = std::max(1, (int)(h / lineH));
+    int total = (int)lines.size();
+    int maxScroll = std::max(0, total - visible);
+    if (aiChatScroll > maxScroll) aiChatScroll = maxScroll;
+    if (aiChatScroll < 0) aiChatScroll = 0;
+    int startIdx = std::max(0, total - visible - aiChatScroll);
+    float ly = y;
+    for (int i = startIdx; i < std::min(total, startIdx + visible); ++i) {
+        if (!lines[(size_t)i].text.empty())
+            emitText(lines[(size_t)i].text, x + (lines[(size_t)i].user ? 10.0f * density : 2.0f * density),
+                     ly, pxSize, lines[(size_t)i].col, maxW);
+        ly += lineH;
+    }
+    if (total > visible) {
+        addBtn({x + w - 40.0f * density, y, 18.0f * density, 16.0f * density}, "^",
+               Col::btn(), Col::text(), 7.5f * density, [this, visible]() {
+                   aiChatScroll += visible;
+               });
+        addBtn({x + w - 20.0f * density, y, 18.0f * density, 16.0f * density}, "v",
+               Col::btn(), Col::text(), 7.5f * density, [this, visible]() {
+                   aiChatScroll = std::max(0, aiChatScroll - visible);
+               });
+    }
+}
+
+void StudioApp::aiSend() {
+    if (aiBusy) return;
+    if (currentProjectDir.empty()) {
+        aiStatus = "Open a project first";
+        return;
+    }
+    if (aiChatProject != currentProjectName) aiLoadChat();
+    if (aiKey.empty()) {
+        aiStatus = "Enter your OpenRouter API key first";
+        if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
+        promptTitle = "OpenRouter API Key (sk-or-...)";
+        promptValue.clear();
+        promptExtra = "AI";
+        promptTargetKey = "AiKey";
+        modal = ModalKind::TEXT_PROMPT;
+        return;
+    }
+    std::string text = aiPrompt;
+    while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) text.pop_back();
+    while (!text.empty() && (text.front() == '\n' || text.front() == ' ')) text.erase(text.begin());
+    if (text.empty()) {
+        aiStatus = "Type a message";
+        return;
+    }
+    if (runningLua) stopSim();
+    if (currentIs3D) scene.saveToFile(currentProjectDir + "/scene.json");
+    saveActiveScript();
+    aiPrompt.clear();
+    aiPromptFocused = false;
+    if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
+    aiPushMsg(true, text);
+    aiBusy = true;
+    aiRetryUsed = false;
+    aiLastScriptError.clear();
+    aiAppliedActions = 0;
+    aiStatus = "Thinking...";
+    aiRequest("");
+}
+
+void StudioApp::aiRepairStep(const std::string &reason) {
+    aiBusy = true;
+    aiStatus = "Fixing the answer...";
+    std::string extra = "IMPORTANT: your previous answer was rejected: " + reason +
+                       "\nReturn the SAME intent as ONE valid JSON object and nothing else.\n"
+                       "YOUR PREVIOUS ANSWER WAS:\n" + aiLastRaw;
+    aiRequest(extra);
 }
 
 void StudioApp::onAiResult(bool ok, const std::string &content) {
     if (!ok) {
-        if (aiPhase == 1) {
-            appendOutput("AI planner failed (continuing with the coder): " + content, Col::red());
-            aiCodeStep();
-            return;
-        }
         aiBusy = false;
-        aiPhase = 0;
         aiStatus = "Error: " + content;
         appendOutput("AI error: " + content, Col::red());
+        aiPushMsg(false, "! " + content);
         return;
     }
-    if (aiPhase == 1) {                        // planner answered
-        aiPlanText = asciiOnly(content);
-        appendOutput("AI plan: " + aiPlanText, Col::muted());
-        aiCodeStep();
-        return;
-    }
-    if (aiPhase == 2 || aiPhase == 3) {        // coder answered
-        aiLastRaw = content;
-        aiLastScriptError.clear();
-        bool applied = aiApplyResponse(content);
-        if (applied && aiLastScriptError.empty()) {
-            aiBusy = false;
-            aiPhase = 0;
-            return;
-        }
+    aiLastRaw = content;
+    aiLastScriptError.clear();
+    bool applied = aiApplyResponse(content);
+    if ((!applied || !aiLastScriptError.empty()) && !aiRetryUsed) {
+        aiRetryUsed = true;
         std::string reason = !aiLastScriptError.empty()
             ? ("a script was rejected by the engine parser: " + aiLastScriptError +
-               ". Fix the syntax (indentation blocks, 'func name(args):', no braces, no semicolons)")
+               ". Use indentation blocks and 'func name(args):', no braces, no semicolons")
             : "the answer could not be parsed as the JSON object described in the brief";
-        if (aiPhase == 3) {                    // second failure: report and stop
-            aiBusy = false;
-            aiPhase = 0;
-            aiStatus = !aiLastScriptError.empty() ? ("Rejected: " + aiLastScriptError)
-                                                  : "Model answer was not valid JSON";
-            appendOutput("AI: " + content, Col::text());
-            return;
-        }
         aiRepairStep(reason);
         return;
     }
     aiBusy = false;
-    aiPhase = 0;
-    aiApplyResponse(content);
+    if (!applied) {
+        aiStatus = "Model answer was not valid JSON";
+        appendOutput("AI: " + content, Col::text());
+        aiPushMsg(false, content);
+    }
 }
 
 void StudioApp::onAiModels(const std::string &list) {
@@ -4121,79 +4211,65 @@ void StudioApp::onAiModels(const std::string &list) {
                                 : (std::to_string(aiModels.size()) + " models from OpenRouter");
 }
 
-void StudioApp::aiSend() {
-    if (aiBusy) return;
-    if (aiKey.empty()) {
-        aiStatus = "Enter your OpenRouter API key first";
-        if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
-        promptTitle = "OpenRouter API Key (sk-or-...)";
-        promptValue.clear();
-        promptExtra = "AI";
-        promptTargetKey = "AiKey";
-        modal = ModalKind::TEXT_PROMPT;
-        return;
+// ---------------------------------------------------------------------------
+// In-game HUD: FPS + console. Works in Play mode and in exported games, so a crash-free
+// game can also tell the player what its script printed or why it stopped.
+// ---------------------------------------------------------------------------
+void StudioApp::pushGameConsole(const std::string &text, bool error) {
+    if (text.empty()) return;
+    std::string cur;
+    for (char ch : text) {
+        if (ch == '\n') {
+            if (!cur.empty()) {
+                gameConsole.push_back({gameTime, cur, error});
+                cur.clear();
+            }
+        } else if (ch != '\r') {
+            cur.push_back(ch);
+        }
     }
-    if (aiPrompt.empty()) {
-        aiStatus = "Describe what to do first";
-        return;
-    }
-    if (!callbacks.aiChat) {
-        aiStatus = "Network bridge unavailable";
-        return;
-    }
-    if (currentProjectDir.empty()) {
-        aiStatus = "Open a project first";
-        return;
-    }
-    if (runningLua) stopSim();
-    if (currentIs3D) scene.saveToFile(currentProjectDir + "/scene.json");
-    saveActiveScript();
-    aiStatus = "Thinking...";
-    aiAppliedActions = 0;
-    aiLastScriptError.clear();
-    aiPlanText.clear();
-    aiLastRaw.clear();
-    aiBusy = true;
-    aiStatus = "Planning...";
-    aiPhase = 1;
-    if (!aiPlanFirst) {
-        aiPhase = 2;
-        aiCodeStep();
-        return;
-    }
-    std::string ctx = aiProjectContext();
-    appendOutput("AI >> " + aiPrompt, Col::muted());
-    std::string planSystem =
-        "You are the lead architect of a 3D game project inside Obsidian Core Studio. "
-        "The user writes in Russian or English; answer in the user's language. "
-        "Produce a SHORT numbered plan (maximum 7 lines, no code, no JSON) describing exactly which "
-        "nodes, scripts, animation clips and images to create or change, with concrete names, sizes "
-        "and colors. Mention the order of steps. Do not use em dashes or curly quotes: "
-        "only ASCII punctuation and a plain hyphen. Answer with plain text only.";
-    callbacks.aiChat(aiKey, aiModelPlan, planSystem,
-                     ctx + "\nREQUEST:\n" + aiPrompt);
+    if (!cur.empty()) gameConsole.push_back({gameTime, cur, error});
+    while (gameConsole.size() > 40) gameConsole.erase(gameConsole.begin());
 }
 
-void StudioApp::aiCodeStep() {
-    aiPhase = 2;
-    aiBusy = true;
-    aiStatus = "Writing code (" + aiModelCode + ")...";
-    std::string ctx = aiProjectContext();
-    std::string user = ctx + "\n\n";
-    if (!aiPlanText.empty()) user += "PLAN TO IMPLEMENT:\n" + aiPlanText + "\n\n";
-    user += "REQUEST:\n" + aiPrompt + "\n\nReturn ONLY the JSON object.";
-    callbacks.aiChat(aiKey, aiModelCode, aiEngineBrief(), user);
-}
-
-void StudioApp::aiRepairStep(const std::string &reason) {
-    aiPhase = 3;
-    aiBusy = true;
-    aiStatus = "Fixing the answer...";
-    std::string user = "REQUEST:\n" + aiPrompt + "\n\nYOUR PREVIOUS ANSWER:\n" + aiLastRaw +
-                       "\n\nERROR: " + reason +
-                       "\n\nReturn again the SAME intent as ONE valid JSON object "
-                       "{\"say\":...,\"actions\":[...]} and nothing else.";
-    callbacks.aiChat(aiKey, aiModelCode, aiEngineBrief(), user);
+void StudioApp::renderGameOverlay(const Rect &area) {
+    if (area.w < 40 || area.h < 40) return;
+    pushBatch(true, area);
+    float fs = 8.4f * density;
+    if (gfx.showFps) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "FPS %d", (int)std::lround(fpsValue));
+        float w = font.measureWidth(buf, fs) + 12 * density;
+        Rect r{area.x + 6 * density, area.y + 6 * density, w, fs + 8 * density};
+        emitRect(r.x, r.y, r.w, r.h, StudioFont::rgba(12, 12, 12, 190));
+        emitRectOutline(r.x, r.y, r.w, r.h, 1.0f, StudioFont::rgba(60, 60, 60, 220));
+        emitText(buf, r.x + 6 * density, r.y + 4 * density, fs,
+                 fpsValue >= 50.0f ? Col::green() : (fpsValue >= 28.0f ? Col::accent() : Col::red()),
+                 r.w - 8 * density);
+    }
+    if (gfx.showConsole && !gameConsole.empty()) {
+        // Errors stay; prints fade after 8 seconds.
+        std::vector<const GameLogLine *> visible;
+        for (const auto &line : gameConsole) {
+            if (line.error || gameTime - line.time < 8.0f) visible.push_back(&line);
+        }
+        while (visible.size() > 6) visible.erase(visible.begin());
+        if (!visible.empty()) {
+            float lh = fs + 3 * density;
+            float boxH = (float)visible.size() * lh + 8 * density;
+            float boxW = area.w - 12 * density;
+            Rect r{area.x + 6 * density, area.y + area.h - boxH - 6 * density, boxW, boxH};
+            emitRect(r.x, r.y, r.w, r.h, StudioFont::rgba(10, 10, 10, 200));
+            emitRectOutline(r.x, r.y, r.w, r.h, 1.0f, StudioFont::rgba(60, 60, 60, 220));
+            float ly = r.y + 4 * density;
+            for (const auto *line : visible) {
+                emitText(line->text, r.x + 5 * density, ly, fs,
+                         line->error ? StudioFont::rgba(255, 96, 96, 255) : Col::text(),
+                         r.w - 10 * density);
+                ly += lh;
+            }
+        }
+    }
 }
 
 void StudioApp::buildModal() {
@@ -4719,10 +4795,21 @@ void StudioApp::buildModal() {
         });
         y += 28 * density;
 
-        emitText("Per-part Segments (inspector) sets tessellation per object. Shader path: "
-                 "soft shadows use 3x3 PCF, fast uses 1 tap plus strength blend.",
-                 box.x + pad, y, 7.4f * density, Col::muted(), mw - pad * 2);
-        y += 30 * density;
+        y += 28 * density;
+        rowBtn("FPS badge", gfx.showFps ? "On" : "Off", 0, [this]() {
+            gfx.showFps = !gfx.showFps;
+            saveGraphics();
+        });
+        rowBtn("Console", gfx.showConsole ? "On" : "Off", 1, [this]() {
+            gfx.showConsole = !gfx.showConsole;
+            saveGraphics();
+        });
+        y += 28 * density;
+
+        emitText("FPS and console are drawn inside Play mode and in exported games. "
+                 "Errors stay on screen, prints fade after 8 s.",
+                 box.x + pad, y, 7.2f * density, Col::muted(), mw - pad * 2);
+        y += 26 * density;
         addBtn({box.x + pad, y, half, 24 * density}, "Reset", Col::btn(), Col::muted(),
                8.2f * density, [this]() {
                    applyGraphicsPreset(1);
@@ -4731,130 +4818,116 @@ void StudioApp::buildModal() {
         addBtn({box.x + pad + half + pad, y, half, 24 * density}, "Done", Col::btn(), Col::text(),
                8.4f * density, [this]() { modal = ModalKind::NONE; });
     } else if (modal == ModalKind::AI || modal == ModalKind::AI_MODELS) {
-        auto shortName = [](const std::string &id) {
-            std::string s = id;
-            auto slash = s.find_last_of('/');
-            if (slash != std::string::npos) s = s.substr(slash + 1);
-            const std::string freeSuffix = ":free";
-            if (s.size() > freeSuffix.size() &&
-                s.compare(s.size() - freeSuffix.size(), freeSuffix.size(), freeSuffix) == 0) {
-                s = s.substr(0, s.size() - freeSuffix.size()) + "*";
-            }
-            if (s.size() > 16) s = s.substr(0, 15) + "..";
-            return s;
-        };
         if (modal == ModalKind::AI) {
-            closeBtn("AI Assistant");
-            float third = (mw - pad * 4) / 3.0f;
-            const char *roleNames[3] = {"Plan", "Code", "Art"};
-            for (int r = 0; r < 3; ++r) {
-                Rect rr{box.x + pad + (third + pad) * (float)r, y, third, 24 * density};
-                addBtn(rr, std::string(roleNames[r]) + ": " + shortName(aiModelFor(r)),
-                       aiModelRole == r ? Col::btnAct() : Col::btn(), Col::text(), 7.2f * density,
-                       [this, r]() {
-                           aiModelRole = r;
-                           aiModelsScrollY = 0;
-                           modal = ModalKind::AI_MODELS;
-                       });
-            }
-            y += 27 * density;
-
-            float half2 = (mw - pad * 3) * 0.5f;
-            addBtn({box.x + pad, y, half2, 22 * density},
-                   aiPlanFirst ? "Plan first: ON" : "Plan first: OFF",
-                   aiPlanFirst ? Col::btnAct() : Col::btn(), Col::text(), 7.6f * density, [this]() {
-                       aiPlanFirst = !aiPlanFirst;
+            closeBtn("AI Chat");
+            if (aiChatProject != currentProjectName) aiLoadChat();
+            float chipW = std::min(150.0f * density, mw * 0.42f);
+            std::string shortModel = aiModel;
+            if (shortModel.size() > 24) shortModel = shortModel.substr(0, 23) + "..";
+            addBtn({box.x + pad, y, chipW, 20 * density}, shortModel, Col::btn(),
+                   Col::accent(), 7.2f * density, [this]() {
+                       aiModelsScrollY = 0;
+                       modal = ModalKind::AI_MODELS;
                    });
-            std::string keyLbl = aiKey.empty() ? "Set key" : "Key set";
-            addBtn({box.x + pad + half2 + pad, y, half2, 22 * density}, keyLbl,
+            float restW = mw - pad * 3 - chipW;
+            float half = restW * 0.5f;
+            addBtn({box.x + pad + chipW + pad, y, half, 20 * density},
+                   aiKey.empty() ? "Key: not set" : "Key: set",
                    aiKey.empty() ? Col::red() : Col::btn(),
-                   aiKey.empty() ? Col::text() : Col::muted(), 7.6f * density, [this]() {
+                   aiKey.empty() ? Col::text() : Col::muted(), 7.2f * density, [this]() {
                        promptTitle = "OpenRouter API Key (sk-or-...)";
                        promptValue = aiKey;
                        promptExtra = "AI";
                        promptTargetKey = "AiKey";
                        modal = ModalKind::TEXT_PROMPT;
                    });
-            y += 26 * density;
+            addBtn({box.x + pad + chipW + pad + half + pad, y, half, 20 * density}, "New chat",
+                   Col::btn(), Col::muted(), 7.2f * density, [this]() { aiClearChat(); });
+            y += 23 * density;
 
-            float ph = std::min(76.0f * density, std::max(36.0f, box.y + box.h - y - 88 * density));
-            Rect rPrompt{box.x + pad, y, mw - pad * 2, ph};
-            emitRect(rPrompt.x, rPrompt.y, rPrompt.w, rPrompt.h, Col::bg());
-            emitRectOutline(rPrompt.x, rPrompt.y, rPrompt.w, rPrompt.h,
-                            aiPromptFocused ? 1.5f : 1.0f,
+            float inputH = 30.0f * density;
+            float buttonsH = 27.0f * density;
+            float chatH = std::max(60.0f * density,
+                                   box.y + box.h - y - inputH - buttonsH - 30 * density);
+            Rect rChat{box.x + pad, y, mw - pad * 2, chatH};
+            emitRect(rChat.x, rChat.y, rChat.w, rChat.h, Col::bg());
+            emitRectOutline(rChat.x, rChat.y, rChat.w, rChat.h, 1.0f, Col::border());
+            if (aiChatLog.empty()) {
+                emitText("Ask for anything: parts, scripts, animations, lighting, fixes.",
+                         rChat.x + 4 * density, rChat.y + 4 * density, 7.6f * density,
+                         Col::muted(), rChat.w - 8 * density);
+            }
+            renderAiChat(rChat.x, rChat.y + 3 * density, rChat.w, rChat.h - 6 * density,
+                         7.6f * density);
+            y += chatH + 4 * density;
+
+            // Input row: tap to type, keyboard is the system one.
+            Rect rInput{box.x + pad, y, mw - pad * 2 - 58 * density, inputH};
+            emitRect(rInput.x, rInput.y, rInput.w, rInput.h, Col::panel());
+            emitRectOutline(rInput.x, rInput.y, rInput.w, rInput.h, 1.0f,
                             aiPromptFocused ? Col::accent() : Col::border());
             {
-                float lfs = 7.6f * density;
-                std::string body = aiPrompt.empty() && !aiPromptFocused
-                    ? "Tap and describe what to build..."
-                    : aiPrompt + (aiPromptFocused ? "_" : "");
-                uint32_t col = aiPrompt.empty() ? Col::muted() : Col::text();
+                float ifs = 7.8f * density;
+                std::string body = aiPrompt.empty() && !aiPromptFocused ? "Message..." : aiPrompt;
                 std::string cur;
-                float lineY = rPrompt.y + 3 * density;
-                for (size_t i = 0; i < body.size(); ++i) {
-                    char ch = body[i];
-                    if (ch == '\n' || font.measureWidth(cur + ch, lfs) > rPrompt.w - 8 * density) {
-                        emitText(cur, rPrompt.x + 4 * density, lineY, lfs, col, rPrompt.w - 8 * density);
-                        cur.clear();
-                        lineY += lfs + 3 * density;
-                        if (lineY + lfs > rPrompt.y + rPrompt.h - 2 * density) break;
-                        if (ch == '\n') continue;
+                std::string shown;
+                auto visibleLen = [&](const std::string &src) {
+                    std::string acc;
+                    for (char ch : src) {
+                        if (font.measureWidth(acc + ch, ifs) > rInput.w - 10 * density) break;
+                        acc.push_back(ch);
                     }
-                    cur.push_back(ch);
+                    return acc;
+                };
+                (void)cur;
+                shown = visibleLen(body);
+                // keep the tail visible while typing a long line
+                if (shown.size() < body.size()) {
+                    std::string tail;
+                    for (size_t i = body.size(); i > 0; --i) {
+                        std::string cand = body.substr(i - 1);
+                        if (font.measureWidth(cand, ifs) > rInput.w - 10 * density) break;
+                        tail = cand;
+                    }
+                    shown = tail;
                 }
-                if (!cur.empty() && lineY + lfs <= rPrompt.y + rPrompt.h) {
-                    emitText(cur, rPrompt.x + 4 * density, lineY, lfs, col, rPrompt.w - 8 * density);
-                }
+                emitText(shown, rInput.x + 5 * density, rInput.y + 5 * density, ifs,
+                         aiPrompt.empty() ? Col::muted() : Col::text(), rInput.w - 10 * density);
             }
-            addHitBox(rPrompt, [this]() {
+            addHitBox(rInput, [this]() {
                 aiPromptFocused = true;
                 if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(true);
             });
-            y += ph + 4 * density;
+            addBtn({rInput.x + rInput.w + 6 * density, y, 52 * density, inputH},
+                   aiBusy ? "..." : "Send", aiBusy ? Col::btn() : Col::btnAct(), Col::text(),
+                   8.6f * density, [this]() { aiSend(); });
+            y += inputH + 3 * density;
 
-            emitText(aiStatus, box.x + pad, y, 7.4f * density,
-                     aiBusy ? Col::accent() : Col::muted(), mw - pad * 2);
-            y += 14 * density;
-
-            float btnW = (mw - pad * 4) / 4.0f;
-            addBtn({box.x + pad, y, btnW, 26 * density}, aiBusy ? "Wait..." : "Send",
-                   aiBusy ? Col::btn() : Col::btnAct(), Col::text(), 8.4f * density, [this]() {
-                       aiPromptFocused = false;
-                       if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
-                       aiSend();
-                   });
-            addBtn({box.x + pad + btnW + pad, y, btnW, 26 * density}, "Undo AI", Col::btn(),
-                   Col::accent(), 8.0f * density, [this]() {
+            float fw = (mw - pad * 3) * 0.5f;
+            emitText(aiStatus, box.x + pad, y + 3 * density, 7.2f * density,
+                     aiBusy ? Col::accent() : Col::muted(), fw);
+            addBtn({box.x + pad + fw + pad, y, fw * 0.55f, 22 * density}, "Undo AI", Col::btn(),
+                   Col::accent(), 7.4f * density, [this]() {
                        int n = restoreAiBackups(true);
                        aiStatus = n > 0 ? ("Rolled back " + std::to_string(n) + " file(s)")
                                         : "Nothing to roll back";
                    });
-            addBtn({box.x + pad + (btnW + pad) * 2, y, btnW, 26 * density}, "Clear", Col::btn(),
-                   Col::muted(), 8.2f * density, [this]() {
-                       aiPrompt.clear();
-                       aiStatus.clear();
-                       aiPlanText.clear();
-                   });
-            addBtn({box.x + pad + (btnW + pad) * 3, y,
-                    std::max(36.0f, mw - pad * 2 - (btnW + pad) * 3), 26 * density}, "Close",
-                   Col::btn(), Col::muted(), 8.2f * density, [this]() {
+            addBtn({box.x + pad + fw + pad + fw * 0.55f + pad, y,
+                    std::max(40.0f, fw * 0.45f - pad), 22 * density}, "Close", Col::btn(),
+                   Col::muted(), 7.4f * density, [this]() {
                        aiPromptFocused = false;
                        if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
                        modal = ModalKind::NONE;
                    });
         } else {
-            const char *roleNames[3] = {"Plan", "Code", "Art"};
-            closeBtn(std::string("Model for ") + roleNames[std::clamp(aiModelRole, 0, 2)]);
-            // A deliberately short list plus anything from the live catalogue.
+            closeBtn("Model");
             static const char *kCurated[] = {
                 "nvidia/nemotron-3.5-super-vl:free",
-                "deepseek/deepseek-r1:free",
                 "deepseek/deepseek-chat-v3-0324:free",
+                "deepseek/deepseek-r1:free",
                 "meta-llama/llama-3.3-70b-instruct:free",
                 "qwen/qwen2.5-coder-32b-instruct:free",
-                "mistralai/mistral-small-3.2-24b-instruct:free",
                 "google/gemini-2.0-flash-exp:free",
-                "google/gemini-2.5-flash-image-preview",
             };
             std::vector<std::string> shown;
             for (const char *m : kCurated) shown.push_back(m);
@@ -4882,11 +4955,11 @@ void StudioApp::buildModal() {
             y += 24 * density;
             for (int i = start; i < std::min(total, start + perPage); ++i) {
                 std::string mid = shown[(size_t)i];
-                bool cur = (mid == aiModelFor(aiModelRole));
+                bool cur = (mid == aiModel);
                 addBtn({box.x + pad, y, mw - pad * 2, 21 * density}, mid,
                        cur ? Col::btnAct() : Col::btn(), Col::text(), 7.2f * density,
                        [this, mid]() {
-                           aiSetModelFor(aiModelRole, mid);
+                           aiModel = mid;
                            modal = ModalKind::AI;
                        });
                 y += 23 * density;
@@ -4896,7 +4969,7 @@ void StudioApp::buildModal() {
             addBtn({box.x + pad, by, bw, 22 * density}, "Other id...", Col::btn(), Col::accent(),
                    7.8f * density, [this]() {
                        promptTitle = "OpenRouter model id";
-                       promptValue = aiModelFor(aiModelRole);
+                       promptValue = aiModel;
                        promptExtra = "AI";
                        promptTargetKey = "AiModelCustom";
                        modal = ModalKind::TEXT_PROMPT;
@@ -5157,7 +5230,7 @@ void StudioApp::buildModal() {
                 if (!promptValue.empty()) {
                     std::string id = promptValue;
                     while (!id.empty() && (id.back() == ' ' || id.back() == '\n')) id.pop_back();
-                    aiSetModelFor(aiModelRole, id);
+                    aiModel = id;
                     if (std::find(aiModels.begin(), aiModels.end(), id) == aiModels.end())
                         aiModels.insert(aiModels.begin(), id);
                 }

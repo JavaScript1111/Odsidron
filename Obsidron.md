@@ -544,58 +544,33 @@ per project and applied while the APK is assembled on the device:
 The built APK is saved to `Downloads` (or shared through the system sheet); the
 studio does not install packages itself and declares no permissions.
 
-## 19. AI Assistant (OpenRouter)
+## 19. AI Chat (OpenRouter)
 
-Ribbon **AI** opens the assistant. It edits the open project for you.
+Ribbon **AI** opens a chat, not a one-shot form.
 
-### Three model roles
-
-| Role | Default | What it does |
-|------|---------|--------------|
-| **Plan** | `deepseek/deepseek-r1:free` | receives the project snapshot and writes a short numbered plan (no code) |
-| **Code** | `nvidia/nemotron-3.5-super-vl:free` | turns the plan into the JSON action list that is executed |
-| **Art** | `google/gemini-2.0-flash-exp:free` | draws images (textures, panoramas) requested by `op:"image"` |
-
-Tap a role chip to pick another model. The picker is a short curated list (8 entries),
-`Other id...` for any OpenRouter id, and `Fetch all` to pull the live catalogue. Every role
-can be set independently and is remembered for the session.
-
-`Plan first: ON` runs the planner before the coder; when the planner fails the coder runs anyway.
-If the coder returns text that is not the expected JSON, the request is sent back to the coder
-once, with the parse error attached.
-
-### What is sent with every request
-
-1. **The engine brief** (`StudioApp::aiEngineBrief()`, ~11 KB): what the engine literally is
-   (Obsidronium JIT, Vulkan renderer, physics), the project layout, the coordinate system and
-   units, every node class, every property with its range and meaning, what actually changes the
-   look of a part (color/transparency/texture, not `material`), light and camera rules, the
-   environment and panorama, the full script grammar and API, the animation clip format and the
-   animator's fps snapping, the console, and the action protocol with worked examples.
-2. **The project snapshot**: the node tree with classes/positions/sizes/bindings, the clip list
-   with track counts and fps, and the source of `main.obs` plus up to two game scripts (truncated).
-3. **The plan** (when enabled) and **your request**.
-
-Style rules in the brief forbid typographic punctuation: only ASCII, a plain hyphen `-` instead
-of em dashes, straight quotes, `...` instead of `…`. As a second line of defence every written
-file, name and label passes through `StudioApp::asciiOnly()` before it touches the project, so
-smart quotes and long dashes can never end up in a `.lua`, `.obs` or `.json`.
-
-### What the model can do
-
-| op | effect |
-|----|--------|
-| `add` | new node of any class (Box, Wedge, Sphere, Cylinder, Plane, Part, GltfModel, Model, Folder, Camera3D, DirectionalLight3D, PointLight3D, StaticBody3D, RigidBody3D, CollisionBox, CollisionSphere, Area3D, Script, TextLabel, Frame) |
-| `set` | any property: pos/size/rot/color/transparent/collidable/static/castShadow/segments/fov/energy/range, sky time of day and panorama, model and animation binding, label text |
-| `delete` | remove a node by name or id |
-| `script` | write a complete `scripts/*.lua`, `*.obs` or `main.obs` |
-| `anim` | write `animations/*.anim.json` with arbitrary key times (snapped to 1/fps), fps and loop |
-| `image` | draw an image with the Art model and save it to `assets/`, then apply it as a sky panorama or as a part texture |
-| `cmd` | run one Obsidronium statement in the console |
-
-Applied actions are printed in Output, `scene.json` is saved, new clips open in the animator and
-new images are applied to their target. Failures (401 key, 402 credits, 429 rate limit, invalid
-JSON) are reported in the sheet.
+- **Memory.** Every message is kept in `aiChatLog` and mirrored to `<project>/ai_chat.json`,
+  so the conversation survives closing the sheet and restarting the app, and it belongs to the
+  project it was held in. Each request sends the system brief + a fresh project snapshot +
+  the last 20 messages, so "сделай ещё", "исправь это", "а теперь анимируй" work as a dialogue.
+- **One request per turn.** The planner stage and the image stage were removed: a turn is a
+  single `chat/completions` call, which is roughly twice as fast as the old plan-then-write
+  flow. Temperature 0.3, history trimmed (assistant messages capped at 2.5 KB) to keep the
+  prompt small.
+- **One model.** `nvidia/nemotron-3.5-super-vl:free` by default; the chip above the chat opens
+  a short list (6 entries), `Other id...` for any OpenRouter id, `Fetch all` for the catalogue.
+- **What reaches the model:** the engine brief (`StudioApp::aiEngineBrief()`), the live project
+  snapshot (node tree with classes/positions/sizes/bindings, clip metadata, source of `main.obs`
+  plus up to two scripts), then the conversation.
+- **What it answers:** one JSON object `{"say":..., "actions":[...]}` with `add`, `set`,
+  `delete`, `script`, `anim`, `cmd`. The chat shows `say`; the actions are applied immediately
+  and summarised in the message ("[done: add Box 'Wall', anim animations/wall.anim.json]") so the
+  model remembers what it changed without paying for the whole JSON again.
+- **Guard rails.** Scripts are parser-checked before they are written (a rejection is sent back
+  for one automatic repair), `main.obs` cannot be overwritten, every overwrite is backed up to
+  `_ai_backup/` (**Undo AI**), Play validates all scripts first, and a crash handler plus
+  `.play_lock` restore the backups after a hard fault.
+- **Punctuation.** ASCII only: a plain `-` instead of em dashes, straight quotes, `...` instead of
+  the ellipsis character, enforced twice (in the brief and by `asciiOnly()` on write).
 
 ## 20. Graphics and shaders
 
@@ -657,3 +632,18 @@ Projects tab (Home, where the project cards are):
 The AI brief also gained hard rules: no `while true`, no unbounded recursion, per-frame work
 only inside connected functions, nil checks before use, scripts under 120 lines, and never
 rewriting `main.obs`.
+
+## 22. In-game HUD: FPS and console
+
+Every game (Play mode in the studio and the exported APK) draws two overlays inside the
+viewport, controlled from Settings -> Graphics / Shaders:
+
+- **FPS badge** (top left): green at 50+, accent at 28+, red below. Averaged over 0.25 s in
+  `StudioApp::step()`.
+- **Console** (bottom left): the last six lines of what the script printed, with runtime errors
+  in red. Errors stay on screen, prints fade after 8 seconds. It also shows
+  `AI wrote scripts/...` when the assistant created a file, so a game started after an AI edit
+  tells you exactly what changed.
+
+Both are stored in `<projects>/graphics.json` (`showFps`, `showConsole`) and apply to the studio
+and the exported game alike.

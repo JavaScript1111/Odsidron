@@ -193,26 +193,6 @@ Java_com_obsidiancore_studio_MainActivity_nativeStudioInit(
         }
         e->DeleteLocalRef(cls);
     };
-    g_studio->callbacks.aiImage = [](const std::string &key, const std::string &model,
-                                     const std::string &prompt, const std::string &tag) {
-        JNIEnv *e = getEnv();
-        if (!e || !g_activity) return;
-        jclass cls = e->GetObjectClass(g_activity);
-        jmethodID mid = e->GetMethodID(cls, "nativeCbAiImage",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
-        if (mid) {
-            jstring jk = e->NewStringUTF(key.c_str());
-            jstring jm = e->NewStringUTF(model.c_str());
-            jstring jp = e->NewStringUTF(prompt.c_str());
-            jstring jt = e->NewStringUTF(tag.c_str());
-            e->CallVoidMethod(g_activity, mid, jk, jm, jp, jt);
-            e->DeleteLocalRef(jk);
-            e->DeleteLocalRef(jm);
-            e->DeleteLocalRef(jp);
-            e->DeleteLocalRef(jt);
-        }
-        e->DeleteLocalRef(cls);
-    };
     g_studio->callbacks.aiListModels = [](const std::string &key) {
         JNIEnv *e = getEnv();
         if (!e || !g_activity) return;
@@ -437,12 +417,6 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_obsidiancore_studio_MainActivity_nativeStudioGameResult(JNIEnv *env, jclass, jboolean ok, jstring jMsg) {
     std::lock_guard<std::mutex> lk(g_studioMutex);
     if (g_studio) g_studio->onGameSaved(ok == JNI_TRUE, fromJava(env, jMsg));
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_obsidiancore_studio_MainActivity_nativeStudioAiImage(JNIEnv *env, jclass, jboolean ok, jstring jPayload) {
-    std::lock_guard<std::mutex> lk(g_studioMutex);
-    if (g_studio) g_studio->onAiImageResult(ok == JNI_TRUE, fromJava(env, jPayload));
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -91,14 +91,15 @@ jobs:
           grep -q 'recoverAfterCrash' android/app/src/main/cpp/studio_app.cpp
           grep -q 'obsidian_check' android/app/src/main/cpp/studio_app.cpp
           grep -q 'installCrashHandler' android/app/src/main/cpp/native.cpp
-      - name: Verify AI model roles
+      - name: Verify AI chat and game HUD
         working-directory: .
         shell: bash
         run: |
           grep -q 'nvidia/nemotron-3.5-super-vl:free' android/app/src/main/cpp/studio_app.hpp
-          grep -q 'aiModelPlan' android/app/src/main/cpp/studio_app.hpp
-          grep -q 'aiModelImage' android/app/src/main/cpp/studio_app.hpp
-          grep -q 'nativeCbAiImage' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
+          grep -q 'aiChatLog' android/app/src/main/cpp/studio_app.hpp
+          grep -q 'aiBuildMessages' android/app/src/main/cpp/studio_app.hpp
+          grep -q 'nativeCbAiChat' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
+          grep -q 'renderGameOverlay' android/app/src/main/cpp/studio_app.hpp
       - name: Verify AI bridge (INTERNET permission)
         working-directory: android
         shell: bash

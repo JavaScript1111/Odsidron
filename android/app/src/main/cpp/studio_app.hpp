@@ -35,10 +35,9 @@ struct StudioCallbacks {
     std::function<void()> pickAppIcon;
     // OpenRouter chat: system = engine brief, user = the request. The answer comes back
     // through StudioApp::onAiResult().
+    // messagesJson is a JSON array of {"role":"system|user|assistant","content":"..."}.
     std::function<void(const std::string &key, const std::string &model,
-                       const std::string &system, const std::string &user)> aiChat;
-    std::function<void(const std::string &key, const std::string &model,
-                       const std::string &prompt, const std::string &tag)> aiImage;
+                       const std::string &messagesJson)> aiChat;
     std::function<void(const std::string &key)> aiListModels;
     std::function<void(const std::string &projectName)> saveGame;
     std::function<void()> importGame;
@@ -62,6 +61,8 @@ struct GraphicsSettings {
     float cullDistance = 0.0f;   // 0 = draw everything
     int skyDetail = 1;           // 0 = 12x6 panorama grid, 1 = 32x16, 2 = 48x24
     bool gridInGame = true;      // editor grid + wireframes
+    bool showFps = true;         // FPS badge in Play / exported game
+    bool showConsole = true;     // console overlay in Play / exported game
 };
 
 // Breadcrumb for the crash handler in native.cpp (async-signal-safe plain buffer).
@@ -136,32 +137,31 @@ public:
     int circleSegments = 32;
     std::string prefCustomFontPath;
 
-    // AI assistant (OpenRouter). The key never leaves the device except as the
-    // Authorization header of the request it authorises.
+    // AI chat (OpenRouter). The key never leaves the device except as the
+    // Authorization header of the request it authorises. The whole conversation is kept
+    // in aiChatLog (and mirrored to <project>/ai_chat.json), so the model remembers
+    // everything said and done in this project.
+    struct AiMsg {
+        bool user = false;
+        std::string text;
+    };
     std::string aiKey;
-    // Three roles: 0 = planner, 1 = coder, 2 = image painter.
-    std::string aiModelPlan = "deepseek/deepseek-r1:free";
-    std::string aiModelCode = "nvidia/nemotron-3.5-super-vl:free";
-    std::string aiModelImage = "google/gemini-2.0-flash-exp:free";
-    int aiModelRole = 1;
-    bool aiPlanFirst = true;
-    std::string aiPlanText;
-    std::string aiLastRaw;
-    int aiPhase = 0;             // 0 idle, 1 plan, 2 code, 3 repair
-    struct AiImageJob { std::string prompt, target, path; };
-    std::vector<AiImageJob> aiImageQueue;
-    AiImageJob aiImageCurrent;
-    int aiImageSeq = 0;
-    std::string aiPrompt;
+    std::string aiModel = "nvidia/nemotron-3.5-super-vl:free";
+    std::vector<AiMsg> aiChatLog;
+    int aiChatScroll = 0;        // messages scrolled up from the newest
+    std::string aiPrompt;        // draft of the next message
     std::string aiStatus;
-    std::string aiLastReply;
     std::vector<std::string> aiModels;
     float aiModelsScrollY = 0.0f;
     bool aiPromptFocused = false;
     bool aiBusy = false;
     bool aiKeyLoaded = false;
+    std::string aiLastRaw;
     std::string aiLastScriptError;
+    std::string aiChatProject;   // project the loaded log belongs to
     int aiAppliedActions = 0;
+    bool aiRetryUsed = false;
+    std::string aiActionSummary;   // one line per applied action, kept in the chat memory
 
     // APK export settings (Build APK dialog)
     struct ExportSettings {
@@ -264,14 +264,30 @@ public:
     bool aiInjectRequire(const std::string &module);
     void onAiResult(bool ok, const std::string &content);
     void onAiModels(const std::string &list);
-    void onAiImageResult(bool ok, const std::string &payload);
     void aiSend();
-    void aiCodeStep();
+    void aiRequest(const std::string &extraSystem);
     void aiRepairStep(const std::string &reason);
-    void aiPumpImages();
-    std::string aiModelFor(int role) const;
-    void aiSetModelFor(int role, const std::string &id);
+    void aiPushMsg(bool user, const std::string &text);
+    void aiLoadChat();
+    void aiSaveChat();
+    void aiClearChat();
+    std::string aiBuildMessages(const std::string &extraSystem);
     std::string aiProjectContext();
+    int aiChatLineCount(float maxW, float pxSize);
+    void renderAiChat(float x, float y, float w, float h, float pxSize);
+    // In-game HUD: FPS badge + console overlay (prints and runtime errors).
+    void renderGameOverlay(const Rect &area);
+    void pushGameConsole(const std::string &text, bool error);
+    float gameTime = 0.0f;
+    float fpsValue = 0.0f;
+    int fpsFrameCount = 0;
+    float fpsAccum = 0.0f;
+    struct GameLogLine {
+        float time = 0.0f;
+        std::string text;
+        bool error = false;
+    };
+    std::vector<GameLogLine> gameConsole;
     static std::string asciiOnly(const std::string &in);
     bool aiApplyResponse(const std::string &content);
     bool aiApplyAction(const JsonVal &a);
