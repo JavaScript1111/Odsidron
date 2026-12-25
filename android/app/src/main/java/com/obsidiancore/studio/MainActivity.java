@@ -47,7 +47,7 @@ public class MainActivity extends AppCompatActivity {
     private final AgentRuntime agent = new AgentRuntime();
 
     private ViewFlipper flipper;
-    private Button[] navButtons = new Button[4];
+    private Button[] navButtons = new Button[5];
 
     // Minimal header
     private TextView headerTitleText;
@@ -83,6 +83,10 @@ public class MainActivity extends AppCompatActivity {
     private Button ctxBtn, threadsBtn, tempBtn, coolBtn;
     private final AtomicBoolean downloadCancel = new AtomicBoolean(false);
     private volatile boolean downloading = false;
+
+    // Engine tab (native Obsidron / Vulkan runtime)
+    private LinearLayout engineProjectsBox;
+    private ProjectStore engineStore;
 
     // Actions & Bash tab
     private LinearLayout workflowsBox;
@@ -212,6 +216,7 @@ public class MainActivity extends AppCompatActivity {
         flipper.addView(buildReposTab());
         flipper.addView(buildModelsTab());
         flipper.addView(buildActionsTab());
+        flipper.addView(buildEngineTab());
         root.addView(flipper, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -221,8 +226,8 @@ public class MainActivity extends AppCompatActivity {
         navBar.setOrientation(LinearLayout.HORIZONTAL);
         navBar.setBackgroundColor(0xFF161616);
         navBar.setPadding(dpInt(6), dpInt(6), dpInt(6), dpInt(6));
-        String[] titles = {"Chat", "Repos", "Models", "Actions"};
-        for (int i = 0; i < 4; i++) {
+        String[] titles = {"Chat", "Repos", "Models", "Actions", "Engine"};
+        for (int i = 0; i < titles.length; i++) {
             final int idx = i;
             Button b = new MaterialButton(this);
             b.setText(titles[i]);
@@ -546,12 +551,110 @@ public class MainActivity extends AppCompatActivity {
 
     private void switchTab(int idx) {
         flipper.setDisplayedChild(idx);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < navButtons.length; i++) {
             navButtons[i].setBackgroundColor(i == idx ? 0xFF4A4A4A : 0xFF242424);
         }
         if (idx == 1) refreshRepoChangesUi();
         if (idx == 2) refreshLocalModelsList();
         if (idx == 3) refreshActionsTab();
+        if (idx == 4) refreshEngineProjects();
+    }
+
+    // -------------------------------------------------------------------------
+    // Engine tab: native Obsidron runtime (Vulkan 3D + JIT scripting)
+    // -------------------------------------------------------------------------
+    private View buildEngineTab() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dpInt(12), dpInt(12), dpInt(12), dpInt(16));
+
+        box.addView(sectionTitle("Obsidron Engine"));
+        box.addView(infoText("Vulkan 3D engine + Obsidronium JIT runtime (libobsidian_native.so) "
+            + "and GGUF inference (libobsidian_ai.so)."));
+
+        LinearLayout createRow = new LinearLayout(this);
+        createRow.setOrientation(LinearLayout.HORIZONTAL);
+        createRow.setPadding(0, dpInt(8), 0, dpInt(8));
+        createRow.addView(primaryBtn("New 2D", v -> createEngineProject(0)));
+        createRow.addView(spaceW(6));
+        createRow.addView(primaryBtn("New 3D", v -> createEngineProject(1)));
+        createRow.addView(spaceW(6));
+        createRow.addView(smallBtn("Snake", v -> createEngineProject(2)));
+        box.addView(createRow);
+
+        box.addView(sectionTitle("Projects"));
+        engineProjectsBox = new LinearLayout(this);
+        engineProjectsBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(engineProjectsBox);
+        box.addView(spaceH(12));
+        TextView hint = infoText("Play открывает GamePlayerActivity: нативный движок исполняет main.obs "
+            + "и рисует сцену через Vulkan.");
+        box.addView(hint);
+
+        sv.addView(box);
+        return sv;
+    }
+
+    private void refreshEngineProjects() {
+        if (engineProjectsBox == null) return;
+        if (engineStore == null) engineStore = new ProjectStore(this);
+        engineProjectsBox.removeAllViews();
+        List<File> projects = engineStore.projects();
+        if (projects.isEmpty()) {
+            engineProjectsBox.addView(infoText("No projects yet — создайте 2D или 3D проект."));
+            return;
+        }
+        for (File project : projects) {
+            boolean is3D = engineStore.is3DProject(project);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dpInt(3), 0, dpInt(3));
+            TextView label = infoText(project.getName() + (is3D ? "  ·  3D" : "  ·  2D"));
+            row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(primaryBtn("Play", v -> playEngineProject(project, is3D)));
+            row.addView(spaceW(6));
+            row.addView(smallBtn("Del", v -> confirmDeleteEngineProject(project)));
+            engineProjectsBox.addView(row);
+        }
+    }
+
+    private void createEngineProject(int kind) {
+        if (engineStore == null) engineStore = new ProjectStore(this);
+        try {
+            if (kind == 2) engineStore.createSnakeProject(null);
+            else if (kind == 1) engineStore.create3DProject(null);
+            else engineStore.createProject(null);
+        } catch (Exception e) {
+            toast("Не удалось создать проект: " + e.getMessage());
+            return;
+        }
+        refreshEngineProjects();
+    }
+
+    private void confirmDeleteEngineProject(File project) {
+        new AlertDialog.Builder(this)
+            .setMessage("Удалить проект "" + project.getName() + ""?")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить", (d, w) -> {
+                try {
+                    engineStore.delete(project);
+                } catch (Exception e) {
+                    toast("Не удалось удалить: " + e.getMessage());
+                    return;
+                }
+                refreshEngineProjects();
+            })
+            .show();
+    }
+
+    private void playEngineProject(File project, boolean is3D) {
+        Intent intent = new Intent(this, GamePlayerActivity.class);
+        intent.putExtra("projects_root", engineStore.root.getAbsolutePath());
+        intent.putExtra("project_name", project.getName());
+        intent.putExtra("is_3d", is3D);
+        startActivity(intent);
     }
 
     // -------------------------------------------------------------------------
