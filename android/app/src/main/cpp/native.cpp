@@ -174,22 +174,20 @@ Java_com_obsidiancore_studio_MainActivity_nativeStudioInit(
         e->DeleteLocalRef(cls);
     };
     g_studio->callbacks.aiChat = [](const std::string &key, const std::string &model,
-                                    const std::string &system, const std::string &user) {
+                                    const std::string &messagesJson) {
         JNIEnv *e = getEnv();
         if (!e || !g_activity) return;
         jclass cls = e->GetObjectClass(g_activity);
         jmethodID mid = e->GetMethodID(cls, "nativeCbAiChat",
-            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
         if (mid) {
             jstring jk = e->NewStringUTF(key.c_str());
             jstring jm = e->NewStringUTF(model.c_str());
-            jstring js = e->NewStringUTF(system.c_str());
-            jstring ju = e->NewStringUTF(user.c_str());
-            e->CallVoidMethod(g_activity, mid, jk, jm, js, ju);
+            jstring jj = e->NewStringUTF(messagesJson.c_str());
+            e->CallVoidMethod(g_activity, mid, jk, jm, jj);
             e->DeleteLocalRef(jk);
             e->DeleteLocalRef(jm);
-            e->DeleteLocalRef(js);
-            e->DeleteLocalRef(ju);
+            e->DeleteLocalRef(jj);
         }
         e->DeleteLocalRef(cls);
     };
