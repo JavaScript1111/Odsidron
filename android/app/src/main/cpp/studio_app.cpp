@@ -3069,7 +3069,8 @@ ACTIONS
 {"op":"set","node":"Wall","pos":[0,3,0],"rot":[0,45,0],"size":[2,2,2],"color":"#FF8800",
  "name":"Wall2","material":"Neon","transparent":0.4,"collidable":false,"static":false,
  "visible":true,"fov":70,"energy":1.5,"clockTime":18.5,"skyTexture":"assets/sky.jpg",
- "animPath":"animations/wave.anim.json","animAutoPlay":true,"animLoop":true}
+ "animPath":"animations/wave.anim.json","animAutoPlay":true,"animLoop":true,
+ "modelPath":"assets/robot.gltf","textSize":24,"text":"Hi"}
   "node" is a node name or id. "set" with {"node":"Environment",...} drives sky/time.
 {"op":"delete","node":"Wall"}
 {"op":"script","path":"scripts/ai_logic.lua","content":"<complete file source>"}
@@ -3188,7 +3189,11 @@ void StudioApp::aiApplyProps(SceneNode &n, const JsonVal &a) {
     if (a.get("visible")) n.visible = a.bl("visible", n.visible);
     if (a.get("fov")) n.fov = std::clamp((float)a.d("fov", n.fov), 20.0f, 120.0f);
     if (a.get("energy")) n.energy = std::max(0.0f, (float)a.d("energy", n.energy));
-    if (a.get("clockTime")) n.clockTime = std::clamp((float)a.d("clockTime", n.clockTime), 0.0f, 24.0f);
+    bool timeChanged = false;
+    if (a.get("clockTime")) {
+        n.clockTime = std::clamp((float)a.d("clockTime", n.clockTime), 0.0f, 24.0f);
+        timeChanged = true;
+    }
     std::string sky = a.s("skyTexture", "");
     if (!sky.empty()) {
         n.skyTexture = sky;
@@ -3202,6 +3207,14 @@ void StudioApp::aiApplyProps(SceneNode &n, const JsonVal &a) {
     if (!scriptPath.empty()) n.scriptPath = scriptPath;
     std::string text = a.s("text", "");
     if (!text.empty()) n.text = text;
+    if (a.get("textSize")) n.textSize = std::clamp((float)a.d("textSize", n.textSize), 6.0f, 200.0f);
+    std::string modelPath = a.s("modelPath", "");
+    if (!modelPath.empty()) {
+        n.modelPath = modelPath;
+        applyNodeModel(n.id, modelPath);
+    }
+    // Time of day drives the sky gradient, which is derived rather than stored.
+    if (timeChanged) applyClockTimeToEnv(&n, true);
 }
 
 bool StudioApp::aiApplyAction(const JsonVal &a) {
