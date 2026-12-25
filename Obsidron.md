@@ -574,11 +574,11 @@ The answer must be one JSON object:
   {"op":"anim","path":"animations/wave.anim.json","fps":30,"length":2.0,"tracks":[
      {"node":"Wall","keys":[{"t":0,"px":0,"py":3,"pz":0,"rx":0,"ry":0,"rz":0,"sx":20,"sy":6,"sz":1},
                             {"t":1.14,"px":0,"py":5,"pz":0,"rx":0,"ry":90,"rz":0,"sx":20,"sy":6,"sz":1}]}]},
-  {"op":"cmd","cmd":":"}
+  {"op":"cmd","cmd":"print(#world:GetChildren())"}
 ]}
 ```
 
-`cmd` runs any console command, so everything the console can do is reachable. Applied
+`cmd` runs one Obsidronium statement (a console line), so anything the console can do is reachable. Applied
 actions are printed in the Output panel, the scene is saved, and new animation clips open
 in the animator. Refusals, HTTP errors (401 / 402 / 429) and skipped actions are reported in
 the same sheet.

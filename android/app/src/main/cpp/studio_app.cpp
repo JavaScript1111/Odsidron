@@ -3077,7 +3077,7 @@ ACTIONS
  "tracks":[{"node":"Wall","name":"Wall","keys":[
    {"t":0,"px":0,"py":2,"pz":0,"rx":0,"ry":0,"rz":0,"sx":2,"sy":2,"sz":2},
    {"t":1.14,"px":0,"py":4,"pz":0,"rx":0,"ry":180,"rz":0,"sx":2,"sy":2,"sz":2}]}]}
-{"op":"cmd","cmd":"<studio console command>"}
+{"op":"cmd","cmd":"<one Obsidronium statement, e.g. print(#world:GetChildren())>"}
 
 PROJECT LAYOUT
 - main.obs: entry script. Typical content:
@@ -3421,6 +3421,10 @@ void StudioApp::aiSend() {
     }
     if (!callbacks.aiChat) {
         aiStatus = "Network bridge unavailable";
+        return;
+    }
+    if (currentProjectDir.empty()) {
+        aiStatus = "Open a project first";
         return;
     }
     if (runningLua) stopSim();
