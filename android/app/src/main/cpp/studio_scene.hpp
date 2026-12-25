@@ -96,6 +96,9 @@ struct SceneNode {
     bool isScript() const { return className == "Script" || className == "LocalScript"; }
     bool isUi() const { return className == "TextLabel" || className == "Frame"; }
     bool isGroup() const { return className == "Folder" || className == "Model"; }
+    // Roblox-style rule: only real instances (parts, meshes, lights, cameras) can be
+    // keyframed. Folders/Models and services are containers and never animate themselves.
+    bool canAnimate() const { return is3DNode() && !isGroup(); }
 
     std::string shape() const {
         if (className == "Wedge" || className == "WedgePart") return "Wedge";
@@ -261,6 +264,45 @@ struct AnimKeyframe {
     float sx = 2, sy = 2, sz = 2;
 };
 
+// Shared keyframe interpolation used by every animation container.
+inline void animSampleFrames(const std::vector<AnimKeyframe> &frames, bool loop, float timeSec, SceneNode &dst) {
+    if (frames.empty()) return;
+    float dur = std::max(0.05f, frames.back().t);
+    float t = loop ? std::fmod(std::max(0.0f, timeSec), dur) : std::clamp(timeSec, 0.0f, dur);
+    if (frames.size() == 1 || t <= frames.front().t) {
+        const auto &f = frames.front();
+        dst.posX = f.px; dst.posY = f.py; dst.posZ = f.pz;
+        dst.rotX = f.rx; dst.rotY = f.ry; dst.rotZ = f.rz;
+        dst.sizeX = std::max(0.1f, f.sx); dst.sizeY = std::max(0.1f, f.sy); dst.sizeZ = std::max(0.1f, f.sz);
+        return;
+    }
+    if (t >= frames.back().t) {
+        const auto &f = frames.back();
+        dst.posX = f.px; dst.posY = f.py; dst.posZ = f.pz;
+        dst.rotX = f.rx; dst.rotY = f.ry; dst.rotZ = f.rz;
+        dst.sizeX = std::max(0.1f, f.sx); dst.sizeY = std::max(0.1f, f.sy); dst.sizeZ = std::max(0.1f, f.sz);
+        return;
+    }
+    for (size_t i = 0; i + 1 < frames.size(); ++i) {
+        const auto &a = frames[i];
+        const auto &b = frames[i + 1];
+        if (t >= a.t && t <= b.t) {
+            float span = std::max(1e-4f, b.t - a.t);
+            float u = (t - a.t) / span;
+            dst.posX = a.px + (b.px - a.px) * u;
+            dst.posY = a.py + (b.py - a.py) * u;
+            dst.posZ = a.pz + (b.pz - a.pz) * u;
+            dst.rotX = a.rx + (b.rx - a.rx) * u;
+            dst.rotY = a.ry + (b.ry - a.ry) * u;
+            dst.rotZ = a.rz + (b.rz - a.rz) * u;
+            dst.sizeX = std::max(0.1f, a.sx + (b.sx - a.sx) * u);
+            dst.sizeY = std::max(0.1f, a.sy + (b.sy - a.sy) * u);
+            dst.sizeZ = std::max(0.1f, a.sz + (b.sz - a.sz) * u);
+            return;
+        }
+    }
+}
+
 struct AnimClip {
     std::string name = "anim";
     bool loop = true;
@@ -278,41 +320,7 @@ struct AnimClip {
     }
 
     void sample(float timeSec, SceneNode &dst) const {
-        if (frames.empty()) return;
-        float dur = duration();
-        float t = loop ? std::fmod(std::max(0.0f, timeSec), dur) : std::clamp(timeSec, 0.0f, dur);
-        if (frames.size() == 1 || t <= frames.front().t) {
-            const auto &f = frames.front();
-            dst.posX = f.px; dst.posY = f.py; dst.posZ = f.pz;
-            dst.rotX = f.rx; dst.rotY = f.ry; dst.rotZ = f.rz;
-            dst.sizeX = std::max(0.1f, f.sx); dst.sizeY = std::max(0.1f, f.sy); dst.sizeZ = std::max(0.1f, f.sz);
-            return;
-        }
-        if (t >= frames.back().t) {
-            const auto &f = frames.back();
-            dst.posX = f.px; dst.posY = f.py; dst.posZ = f.pz;
-            dst.rotX = f.rx; dst.rotY = f.ry; dst.rotZ = f.rz;
-            dst.sizeX = std::max(0.1f, f.sx); dst.sizeY = std::max(0.1f, f.sy); dst.sizeZ = std::max(0.1f, f.sz);
-            return;
-        }
-        for (size_t i = 0; i + 1 < frames.size(); ++i) {
-            const auto &a = frames[i];
-            const auto &b = frames[i + 1];
-            if (t >= a.t && t <= b.t) {
-                float span = std::max(1e-4f, b.t - a.t);
-                float u = (t - a.t) / span;
-                dst.posX = a.px + (b.px - a.px) * u;
-                dst.posY = a.py + (b.py - a.py) * u;
-                dst.posZ = a.pz + (b.pz - a.pz) * u;
-                dst.rotX = a.rx + (b.rx - a.rx) * u;
-                dst.rotY = a.ry + (b.ry - a.ry) * u;
-                dst.rotZ = a.rz + (b.rz - a.rz) * u;
-                dst.sizeX = std::max(0.1f, a.sx + (b.sx - a.sx) * u);
-                dst.sizeY = std::max(0.1f, a.sy + (b.sy - a.sy) * u);
-                dst.sizeZ = std::max(0.1f, a.sz + (b.sz - a.sz) * u);
-                return;
-            }
-        }
+        animSampleFrames(frames, loop, timeSec, dst);
     }
 
     std::string toJson() const {
@@ -361,6 +369,207 @@ struct AnimClip {
         }
         out.sortFrames();
         return true;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Roblox-style animation document: one clip owns a list of per-instance tracks.
+// Every track targets exactly one animatable instance (part / mesh / light /
+// camera). Folders, Models and services are containers and are never tracks.
+// ---------------------------------------------------------------------------
+struct AnimTrack {
+    std::string nodeId;    // stable scene id (preferred lookup)
+    std::string nodeName;  // fallback lookup for older files / renamed imports
+    std::vector<AnimKeyframe> keys;
+
+    float endTime() const { return keys.empty() ? 0.0f : keys.back().t; }
+
+    void sortKeys() {
+        std::sort(keys.begin(), keys.end(), [](const AnimKeyframe &a, const AnimKeyframe &b) {
+            return a.t < b.t;
+        });
+    }
+
+    const AnimKeyframe *keyNear(float t, float eps = 0.06f) const {
+        for (const auto &k : keys) if (std::fabs(k.t - t) <= eps) return &k;
+        return nullptr;
+    }
+
+    // Adds the keyframe, or overwrites the one already sitting on that time.
+    bool upsert(const AnimKeyframe &kf, float eps = 0.05f) {
+        for (auto &k : keys) {
+            if (std::fabs(k.t - kf.t) <= eps) { k = kf; sortKeys(); return true; }
+        }
+        keys.push_back(kf);
+        sortKeys();
+        return false;
+    }
+
+    bool removeNear(float t, float eps = 0.25f) {
+        int best = -1;
+        float bestDist = 1e9f;
+        for (size_t i = 0; i < keys.size(); ++i) {
+            float d = std::fabs(keys[i].t - t);
+            if (d < bestDist) { bestDist = d; best = (int)i; }
+        }
+        if (best < 0) return false;
+        if (bestDist > eps && keys.size() > 1) return false;
+        keys.erase(keys.begin() + best);
+        return true;
+    }
+
+    static AnimKeyframe capture(const SceneNode &n, float t) {
+        return {t, n.posX, n.posY, n.posZ, n.rotX, n.rotY, n.rotZ, n.sizeX, n.sizeY, n.sizeZ};
+    }
+
+    void sample(float t, SceneNode &dst) const { animSampleFrames(keys, false, t, dst); }
+
+    std::string keysJson() const {
+        std::ostringstream os;
+        os << "[";
+        for (size_t i = 0; i < keys.size(); ++i) {
+            const auto &f = keys[i];
+            if (i) os << ",";
+            os << "{\"t\":" << f.t
+               << ",\"px\":" << f.px << ",\"py\":" << f.py << ",\"pz\":" << f.pz
+               << ",\"rx\":" << f.rx << ",\"ry\":" << f.ry << ",\"rz\":" << f.rz
+               << ",\"sx\":" << f.sx << ",\"sy\":" << f.sy << ",\"sz\":" << f.sz << "}";
+        }
+        os << "]";
+        return os.str();
+    }
+
+    std::string toJson() const {
+        std::ostringstream os;
+        os << "{\"node\":" << MiniJson::esc(nodeId)
+           << ",\"name\":" << MiniJson::esc(nodeName)
+           << ",\"keys\":" << keysJson() << "}";
+        return os.str();
+    }
+};
+
+struct AnimDoc {
+    std::string name = "anim";
+    bool loop = true;
+    std::vector<AnimTrack> tracks;
+    float length = 0.0f;   // editor-controlled minimum duration (timeline length)
+
+    float duration() const {
+        float d = length;
+        for (const auto &t : tracks) d = std::max(d, t.endTime());
+        return d <= 0.0f ? 0.0f : d;
+    }
+    bool empty() const { return tracks.empty(); }
+
+    AnimTrack *findTrack(const std::string &nodeId) {
+        if (nodeId.empty()) return nullptr;
+        for (auto &t : tracks) if (t.nodeId == nodeId) return &t;
+        return nullptr;
+    }
+    const AnimTrack *findTrack(const std::string &nodeId) const {
+        if (nodeId.empty()) return nullptr;
+        for (const auto &t : tracks) if (t.nodeId == nodeId) return &t;
+        return nullptr;
+    }
+    int trackIndex(const std::string &nodeId) const {
+        for (size_t i = 0; i < tracks.size(); ++i) if (tracks[i].nodeId == nodeId) return (int)i;
+        return -1;
+    }
+    AnimTrack &ensureTrack(const SceneNode &n) {
+        if (AnimTrack *t = findTrack(n.id)) {
+            t->nodeName = n.name;
+            return *t;
+        }
+        AnimTrack t;
+        t.nodeId = n.id;
+        t.nodeName = n.name;
+        tracks.push_back(std::move(t));
+        return tracks.back();
+    }
+    void dropTrack(const std::string &nodeId) {
+        tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
+                                    [&](const AnimTrack &t) { return t.nodeId == nodeId; }),
+                     tracks.end());
+    }
+    void sortTracksByName() {
+        std::sort(tracks.begin(), tracks.end(), [](const AnimTrack &a, const AnimTrack &b) {
+            return a.nodeName < b.nodeName;
+        });
+    }
+
+    std::string toJson() const {
+        std::ostringstream os;
+        os << "{\"name\":" << MiniJson::esc(name)
+           << ",\"loop\":" << (loop ? "true" : "false")
+           << ",\"length\":" << duration()
+           << ",\"tracks\":[";
+        for (size_t i = 0; i < tracks.size(); ++i) {
+            if (i) os << ",";
+            os << tracks[i].toJson();
+        }
+        os << "]}";
+        return os.str();
+    }
+
+    bool saveToFile(const std::string &path) const {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f << toJson();
+        return f.good();
+    }
+
+    static bool parse(const std::string &text, AnimDoc &out) {
+        JsonVal j = MiniJson::parse(text);
+        if (j.type != JsonVal::J_OBJ) return false;
+        out = AnimDoc{};
+        out.name = j.s("name", "anim");
+        out.loop = j.bl("loop", true);
+        out.length = std::max(0.0f, (float)j.d("length", 0.0));
+
+        auto readKeys = [](const JsonVal &arr, AnimTrack &tr) {
+            if (arr.type != JsonVal::J_ARR) return;
+            for (const auto &it : arr.arr) {
+                AnimKeyframe k;
+                k.t = (float)it.d("t", 0.0);
+                k.px = (float)it.d("px", 0.0); k.py = (float)it.d("py", 0.0); k.pz = (float)it.d("pz", 0.0);
+                k.rx = (float)it.d("rx", 0.0); k.ry = (float)it.d("ry", 0.0); k.rz = (float)it.d("rz", 0.0);
+                k.sx = (float)it.d("sx", 2.0); k.sy = (float)it.d("sy", 2.0); k.sz = (float)it.d("sz", 2.0);
+                tr.keys.push_back(k);
+            }
+            tr.sortKeys();
+        };
+
+        if (const JsonVal *trs = j.get("tracks"); trs && trs->type == JsonVal::J_ARR) {
+            for (const auto &it : trs->arr) {
+                AnimTrack tr;
+                tr.nodeId = it.s("node", "");
+                tr.nodeName = it.s("name", "Part");
+                const JsonVal *keys = it.get("keys");
+                if (!keys) keys = it.get("keyframes");
+                if (keys) readKeys(*keys, tr);
+                if (!tr.keys.empty()) out.tracks.push_back(std::move(tr));
+            }
+        }
+        // Legacy single-track clips ("keyframes" at the root) still load: they become
+        // one track without a node id and get applied to whatever owns the clip.
+        if (out.tracks.empty()) {
+            const JsonVal *legacy = j.get("keyframes");
+            if (legacy && legacy->type == JsonVal::J_ARR) {
+                AnimTrack tr;
+                tr.nodeName = "Owner";
+                readKeys(*legacy, tr);
+                if (!tr.keys.empty()) out.tracks.push_back(std::move(tr));
+            }
+        }
+        return true;
+    }
+
+    static bool loadFromFile(const std::string &path, AnimDoc &out) {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return false;
+        std::ostringstream ss;
+        ss << f.rdbuf();
+        return parse(ss.str(), out);
     }
 };
 

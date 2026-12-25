@@ -278,6 +278,10 @@ void StudioApp::openProject(const std::string &projName, bool is3D) {
     showAnimator = false;
     activeAnimFile.clear();
     animTargetNodeId.clear();
+    activeAnim = AnimDoc{};
+    animTrackIdx = 0;
+    animDocCache.clear();
+    lastAutoScrollSelection.clear();
     gltfCache.clear();
     texAtlasRgba.clear();
     texAtlasPaths.clear();
@@ -487,7 +491,7 @@ void StudioApp::step(float dt) {
             if (currentIs3D) syncFromLua();
         }
     } else if (!runningLua && animPlaying) {
-        SceneNode *target = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId);
+        SceneNode *target = animOwner();
         if (target && target->className == "GltfModel" && !target->modelPath.empty()) {
             if (GltfModelAsset *gm = getOrLoadGltf(target->modelPath);
                 gm && target->modelAnimIndex >= 0 && target->modelAnimIndex < (int)gm->animations.size()) {
@@ -500,17 +504,32 @@ void StudioApp::step(float dt) {
             } else {
                 animPlaying = false;
             }
-        } else if (!activeAnim.frames.empty()) {
+        } else if (!activeAnim.empty()) {
             animTime += dt;
-            float dur = activeAnim.duration();
+            float dur = std::max(0.1f, activeAnim.duration());
             if (animTime >= dur) {
                 if (activeAnim.loop) animTime = std::fmod(animTime, dur);
                 else { animTime = dur; animPlaying = false; }
             }
-            if (target && target->is3DNode()) {
-                activeAnim.sample(animTime, *target);
-            }
         }
+        if (animPlaying) animApplyActive(animTime);
+    }
+
+    // Live clip playback: every instance that owns a clip with animAutoPlay runs it
+    // (editor preview, Play mode and exported games). Disabled while the animation
+    // editor is open so the timeline scrub stays authoritative.
+    if (!showAnimator) {
+        std::vector<std::string> played;
+        std::function<void(SceneNode &)> walk = [&](SceneNode &node) {
+            if (node.canAnimate() && node.animAutoPlay && !node.animPath.empty()) {
+                if (std::find(played.begin(), played.end(), node.animPath) == played.end()) {
+                    played.push_back(node.animPath);
+                    if (AnimDoc *doc = getAnimDoc(node.animPath)) animApplyDoc(*doc, gltfLiveAnimTime, &node);
+                }
+            }
+            for (auto &c : node.children) walk(c);
+        };
+        walk(scene.root);
     }
 }
 
@@ -928,10 +947,143 @@ std::vector<std::string> StudioApp::listScriptFiles() const {
     return out;
 }
 
+SceneNode *StudioApp::animOwner() {
+    if (!animTargetNodeId.empty()) {
+        if (SceneNode *n = scene.findById(animTargetNodeId)) return n;
+    }
+    return selectedNode();
+}
+
+AnimDoc *StudioApp::getAnimDoc(const std::string &relPath) {
+    if (relPath.empty() || currentProjectDir.empty()) return nullptr;
+    auto it = animDocCache.find(relPath);
+    if (it != animDocCache.end()) return &it->second;
+    AnimDoc doc;
+    if (!AnimDoc::loadFromFile(currentProjectDir + "/" + relPath, doc)) return nullptr;
+    auto res = animDocCache.emplace(relPath, std::move(doc));
+    return &res.first->second;
+}
+
+// Applies every track of a clip. Tracks resolve by scene id first and by name
+// second, so animation files stay usable after a project re-import. Only real
+// instances are touched: folders and models are never animated.
+void StudioApp::animApplyDoc(AnimDoc &doc, float t, const SceneNode *owner) {
+    float dur = std::max(0.05f, doc.duration());
+    float local = doc.loop ? std::fmod(std::max(0.0f, t), dur) : std::max(0.0f, t);
+    for (auto &tr : doc.tracks) {
+        SceneNode *dst = nullptr;
+        if (!tr.nodeId.empty()) dst = scene.findById(tr.nodeId);
+        if (!dst && !tr.nodeName.empty()) {
+            std::function<SceneNode *(SceneNode &)> byName = [&](SceneNode &n) -> SceneNode * {
+                if (n.canAnimate() && n.name == tr.nodeName) return &n;
+                for (auto &c : n.children) if (SceneNode *r = byName(c)) return r;
+                return nullptr;
+            };
+            dst = byName(scene.root);
+        }
+        // Legacy single-track clips (files with root "keyframes") animate their owner.
+        if (!dst && tr.nodeId.empty() && owner) dst = const_cast<SceneNode *>(owner);
+        if (!dst || !dst->canAnimate()) continue;
+        tr.sample(local, *dst);
+    }
+}
+
+void StudioApp::animApplyActive(float t) {
+    animApplyDoc(activeAnim, t, animOwner());
+}
+
+void StudioApp::animSaveActive() {
+    if (activeAnimFile.empty() || currentProjectDir.empty()) return;
+    std::string dirPath = currentProjectDir + "/animations";
+    mkdir(dirPath.c_str(), 0755);
+    activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
+    animDocCache[activeAnimFile] = activeAnim;
+    if (SceneNode *o = animOwner()) {
+        if (o->canAnimate() || o->isGroup()) {
+            o->animPath = activeAnimFile;
+            o->animAutoPlay = true;
+            o->animLoop = activeAnim.loop;
+            scene.saveToFile(currentProjectDir + "/scene.json");
+        }
+    }
+}
+
+void StudioApp::animFocusTrack(const SceneNode &n) {
+    activeAnim.ensureTrack(n);
+    activeAnim.sortTracksByName();
+    animTrackIdx = std::max(0, activeAnim.trackIndex(n.id));
+}
+
+static std::string animFileForNode(const SceneNode &n) {
+    std::string clean;
+    for (char ch : n.name) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') clean.push_back(ch);
+    }
+    if (clean.empty()) clean = "anim";
+    return "animations/" + clean + "_anim.anim.json";
+}
+
+void StudioApp::animAddTrackForSelection() {
+    SceneNode *sel = selectedNode();
+    if (!sel) {
+        appendOutput("Select a part to add an animation track.", Col::muted());
+        return;
+    }
+    if (!sel->canAnimate()) {
+        appendOutput("Folders and models cannot be animated - select a part inside.", Col::muted());
+        return;
+    }
+    if (activeAnimFile.empty()) {
+        activeAnimFile = animFileForNode(*sel);
+        activeAnim.name = sel->name + "_anim";
+        activeAnim.length = std::max(activeAnim.length, 2.0f);
+    }
+    animFocusTrack(*sel);
+    AnimTrack *tr = activeAnim.findTrack(sel->id);
+    if (tr && tr->keys.empty()) tr->upsert(AnimTrack::capture(*sel, animTime));
+    animSaveActive();
+    appendOutput("Track added: " + sel->name, Col::muted());
+}
+
+void StudioApp::animCaptureKey() {
+    SceneNode *owner = animOwner();
+    SceneNode *sel = selectedNode();
+    SceneNode *target = (sel && sel->canAnimate()) ? sel : nullptr;
+    if (!target && owner && owner->canAnimate()) target = owner;
+    if (!target) {
+        appendOutput("Select a part first - folders and models are not animatable.", Col::muted());
+        return;
+    }
+    if (activeAnimFile.empty()) {
+        activeAnimFile = animFileForNode(*target);
+        activeAnim.name = target->name + "_anim";
+        activeAnim.length = std::max(activeAnim.length, 2.0f);
+    }
+    animFocusTrack(*target);
+    if (AnimTrack *tr = activeAnim.findTrack(target->id)) {
+        tr->upsert(AnimTrack::capture(*target, animTime));
+        activeAnim.length = std::max(activeAnim.length, animTime + 0.5f);
+    }
+    animSaveActive();
+    animTime += 0.5f;
+    appendOutput("Key @ " + fmtNum(animTime) + "s: " + target->name, Col::muted());
+}
+
+void StudioApp::animDeleteKey() {
+    if (activeAnim.tracks.empty()) return;
+    animTrackIdx = std::clamp(animTrackIdx, 0, (int)activeAnim.tracks.size() - 1);
+    AnimTrack &tr = activeAnim.tracks[(size_t)animTrackIdx];
+    if (tr.removeNear(animTime, 0.4f)) {
+        animSaveActive();
+    } else {
+        appendOutput("No keyframe near " + fmtNum(animTime) + "s on " + tr.nodeName, Col::muted());
+    }
+}
+
 void StudioApp::openAnimator(SceneNode *target) {
-    if (target && target->is3DNode()) animTargetNodeId = target->id;
-    else if (auto *s = selectedNode(); s && s->is3DNode()) animTargetNodeId = s->id;
-    else animTargetNodeId.clear();
+    SceneNode *owner = target ? target : selectedNode();
+    animTargetNodeId = owner ? owner->id : "";
 
     if (!currentProjectDir.empty()) {
         std::string dirPath = currentProjectDir + "/animations";
@@ -946,15 +1098,38 @@ void StudioApp::openAnimator(SceneNode *target) {
         activeAnimFile = files[0];
     }
 
+    activeAnim = AnimDoc{};
     if (!activeAnimFile.empty()) {
-        AnimClip loaded;
-        if (AnimClip::loadFromFile(currentProjectDir + "/" + activeAnimFile, loaded)) {
-            activeAnim = std::move(loaded);
-        } else {
-            activeAnim = AnimClip{};
-            activeAnim.name = activeAnimFile;
-        }
+        AnimDoc loaded;
+        if (AnimDoc::loadFromFile(currentProjectDir + "/" + activeAnimFile, loaded)) activeAnim = std::move(loaded);
+        else activeAnim.name = activeAnimFile;
     }
+    animDocCache[activeAnimFile] = activeAnim;
+
+    animTrackIdx = 0;
+    // Roblox behaviour: the instance you opened the animator on owns the first track.
+    if (tn && tn->canAnimate()) {
+        // A legacy single-track clip (root "keyframes") belongs to its owner: bind it
+        // so it becomes an ordinary, editable track instead of fighting a new one.
+        if (activeAnim.tracks.size() == 1 && activeAnim.tracks[0].nodeId.empty()) {
+            activeAnim.tracks[0].nodeId = tn->id;
+            activeAnim.tracks[0].nodeName = tn->name;
+        }
+        if (!activeAnim.findTrack(tn->id)) {
+            AnimTrack &tr = activeAnim.ensureTrack(*tn);
+            if (tr.keys.empty()) tr.upsert(AnimTrack::capture(*tn, 0.0f));
+            activeAnim.sortTracksByName();
+        }
+        animTrackIdx = std::max(0, activeAnim.trackIndex(tn->id));
+    } else if (!activeAnim.tracks.empty()) {
+        animTrackIdx = 0;
+    } else if (const auto *sel = selectedNode(); sel && sel->canAnimate()) {
+        AnimTrack &tr = activeAnim.ensureTrack(*sel);
+        if (tr.keys.empty()) tr.upsert(AnimTrack::capture(*sel, 0.0f));
+        activeAnim.sortTracksByName();
+        animTrackIdx = std::max(0, activeAnim.trackIndex(sel->id));
+    }
+
     animPlaying = false;
     animTime = 0.0f;
     showAnimator = true;
@@ -1735,6 +1910,24 @@ void StudioApp::buildRightDock() {
 
         Rect listArea{rExplorer.x + 1, rExplorer.y + hdrH, rExplorer.w - 1, std::max(1.0f, rExplorer.h - hdrH)};
         pushBatch(true, listArea);
+
+        // Reveal the current selection: expand every ancestor so a part picked in the
+        // viewport shows up (highlighted) in the tree immediately.
+        if (!selectedId.empty() && selectedId != lastAutoScrollSelection) {
+            lastAutoScrollSelection = selectedId;
+            std::function<bool(SceneNode &)> expandPath = [&](SceneNode &node) -> bool {
+                if (node.id == selectedId) return true;
+                for (auto &c : node.children) {
+                    if (expandPath(c)) {
+                        node.expanded = true;
+                        return true;
+                    }
+                }
+                return false;
+            };
+            for (auto &svc : scene.root.children) expandPath(svc);
+        }
+
         struct Row { const SceneNode *n; int depth; };
         std::vector<Row> rows;
         std::function<void(const SceneNode &, int)> flatten = [&](const SceneNode &node, int d) {
@@ -1745,6 +1938,16 @@ void StudioApp::buildRightDock() {
 
         float maxScroll = std::max(0.0f, rows.size() * rowH - listArea.h);
         explorerScrollY = std::clamp(explorerScrollY, 0.0f, maxScroll);
+        if (!selectedId.empty()) {
+            for (size_t i = 0; i < rows.size(); ++i) {
+                if (rows[i].n->id != selectedId) continue;
+                float rowTop = (float)i * rowH;
+                if (rowTop < explorerScrollY) explorerScrollY = rowTop;
+                else if (rowTop + rowH > explorerScrollY + listArea.h) explorerScrollY = rowTop + rowH - listArea.h;
+                explorerScrollY = std::clamp(explorerScrollY, 0.0f, maxScroll);
+                break;
+            }
+        }
         float y = listArea.y - explorerScrollY;
         for (const auto &r : rows) {
             if (y + rowH >= listArea.y && y <= listArea.y + listArea.h) {
@@ -1898,6 +2101,23 @@ void StudioApp::buildRightDock() {
                 }
             }
         }
+        if (n->isGroup()) {
+            // Containers can own a clip that plays on their parts, but they are not
+            // keyframable themselves (Roblox: folders/models have no animation track).
+            std::string clipLbl = n->animPath.empty() ? "None (Pick File)" : n->animPath;
+            auto sl = clipLbl.find_last_of('/');
+            if (sl != std::string::npos) clipLbl = clipLbl.substr(sl + 1);
+            props.push_back({"Model Clip", clipLbl, [this, n]() { openAnimator(n); }});
+            if (!n->animPath.empty()) {
+                props.push_back({"AnimAuto", n->animAutoPlay ? "true" : "false", [this, n]() {
+                    n->animAutoPlay = !n->animAutoPlay;
+                    scene.saveToFile(currentProjectDir + "/scene.json");
+                }});
+            }
+            props.push_back({"Animate", "container - pick a part", [this]() {
+                appendOutput("Folders and models cannot be animated - select a part inside.", Col::muted());
+            }});
+        }
         if (n->isMeshNode() || n->isCollisionNode()) {
             props.push_back({"Collidable", n->collidable ? "true" : "false", [this, n]() {
                 n->collidable = !n->collidable; scene.saveToFile(currentProjectDir + "/scene.json");
@@ -1996,26 +2216,30 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
     emitRect(area.x, area.y, area.w, hdrH, Col::header());
     emitRect(area.x, area.y + hdrH - 1, area.w, 1, Col::border());
 
-    SceneNode *tn = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId);
+    SceneNode *tn = animOwner();
     GltfModelAsset *gm = (tn && tn->className == "GltfModel" && !tn->modelPath.empty())
         ? getOrLoadGltf(tn->modelPath) : nullptr;
     if (gm && !gm->nodes.empty()) {
         animBoneNodeIdx = std::clamp(animBoneNodeIdx, 0, (int)gm->nodes.size() - 1);
     }
 
-    std::string targetName = (tn && tn->is3DNode()) ? tn->name : "None";
-    std::string fileLbl = gm
-        ? ((tn->modelAnimIndex >= 0 && tn->modelAnimIndex < (int)gm->animations.size())
-            ? gm->animations[(size_t)tn->modelAnimIndex].name : "No glTF clip")
-        : (activeAnimFile.empty() ? "No clip" : activeAnimFile);
-    if (!gm) {
+    std::string targetName = tn ? tn->name : "None";
+    if (tn && tn->isGroup()) targetName += " (model)";
+    std::string fileLbl;
+    if (gm) {
+        fileLbl = (tn->modelAnimIndex >= 0 && tn->modelAnimIndex < (int)gm->animations.size())
+            ? gm->animations[(size_t)tn->modelAnimIndex].name : "No glTF clip";
+    } else if (!activeAnimFile.empty()) {
+        fileLbl = activeAnimFile;
         if (auto sl = fileLbl.find_last_of('/'); sl != std::string::npos) fileLbl = fileLbl.substr(sl + 1);
+    } else {
+        fileLbl = "No clip";
     }
 
     float bx = area.x + pad;
     float by = area.y + 2 * density;
     float bh = hdrH - 4 * density;
-    float infoW = std::min(150.0f * density, area.w * 0.28f);
+    float infoW = std::min(150.0f * density, area.w * 0.30f);
     emitText("Anim: " + targetName + " [" + fileLbl + "]", bx, area.y + 5 * density, fs, Col::text(), infoW);
     bx += infoW + pad;
 
@@ -2077,97 +2301,44 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
             animTime = std::min(std::max(4.0f, dur + 1.0f), animTime + 0.25f);
         });
     } else {
-        topBtn("+ New", false, [this]() {
+        topBtn("New", false, [this]() {
             promptTitle = "New Animation Name";
             promptValue = "anim_" + std::to_string(scene.nextId);
             promptTargetKey = "NewAnim";
             modal = ModalKind::TEXT_PROMPT;
         });
+        topBtn("Save", false, [this]() {
+            if (activeAnimFile.empty()) {
+                appendOutput("Nothing to save yet - add a part track first.", Col::muted());
+                return;
+            }
+            animSaveActive();
+            appendOutput("Saved " + activeAnimFile, Col::muted());
+        });
         topBtn(animPlaying ? "Pause" : "Play", animPlaying, [this]() {
             if (animPlaying) {
                 animPlaying = false;
-            } else if (!activeAnim.frames.empty()) {
-                if (animTime >= activeAnim.duration()) animTime = 0.0f;
-                animPlaying = true;
+                return;
             }
+            if (activeAnim.empty()) {
+                appendOutput("Add a part track first (folders cannot be animated).", Col::muted());
+                return;
+            }
+            if (animTime >= activeAnim.duration()) animTime = 0.0f;
+            animPlaying = true;
         });
         topBtn(activeAnim.loop ? "Loop:ON" : "Loop:OFF", activeAnim.loop, [this]() {
             activeAnim.loop = !activeAnim.loop;
-            if (!activeAnimFile.empty()) activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
-            if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode()) {
-                n->animLoop = activeAnim.loop;
-                scene.saveToFile(currentProjectDir + "/scene.json");
-            }
-        });
-        topBtn("+ Key", false, [this]() {
-            SceneNode *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId);
-            if (!n || !n->is3DNode()) {
-                appendOutput("Select a 3D object first.", Col::muted());
-                return;
-            }
-            if (activeAnimFile.empty()) {
-                activeAnimFile = "animations/" + n->name + "_anim.anim.json";
-                activeAnim = AnimClip{};
-                activeAnim.name = n->name + "_anim";
-            }
-            float tPos = animTime;
-            bool replaced = false;
-            for (auto &kf : activeAnim.frames) {
-                if (std::fabs(kf.t - tPos) < 0.05f) {
-                    kf = {tPos, n->posX, n->posY, n->posZ, n->rotX, n->rotY, n->rotZ, n->sizeX, n->sizeY, n->sizeZ};
-                    replaced = true;
-                    break;
-                }
-            }
-            if (!replaced) {
-                activeAnim.frames.push_back({tPos, n->posX, n->posY, n->posZ, n->rotX, n->rotY, n->rotZ, n->sizeX, n->sizeY, n->sizeZ});
-            }
-            activeAnim.sortFrames();
-            std::string dirPath = currentProjectDir + "/animations";
-            mkdir(dirPath.c_str(), 0755);
-            activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
-            n->animPath = activeAnimFile;
-            n->animAutoPlay = true;
-            n->animLoop = activeAnim.loop;
-            scene.saveToFile(currentProjectDir + "/scene.json");
-            animTime = tPos + 0.5f;
-        });
-        topBtn("Del Key", false, [this]() {
-            if (activeAnim.frames.empty()) return;
-            size_t bestIdx = 0;
-            float bestDist = 1e9f;
-            for (size_t i = 0; i < activeAnim.frames.size(); ++i) {
-                float d = std::fabs(activeAnim.frames[i].t - animTime);
-                if (d < bestDist) { bestDist = d; bestIdx = i; }
-            }
-            if (bestDist <= 0.35f || activeAnim.frames.size() == 1) {
-                activeAnim.frames.erase(activeAnim.frames.begin() + (ptrdiff_t)bestIdx);
-            } else {
-                activeAnim.frames.pop_back();
-            }
-            if (!activeAnimFile.empty()) activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
-        });
-        topBtn("t-", false, [this]() {
-            animPlaying = false;
-            animTime = std::max(0.0f, animTime - 0.25f);
-            if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode() && !activeAnim.frames.empty()) {
-                activeAnim.sample(animTime, *n);
-            }
-        });
-        topBtn("t+", false, [this]() {
-            animPlaying = false;
-            animTime = std::min(std::max(4.0f, activeAnim.duration() + 1.0f), animTime + 0.25f);
-            if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode() && !activeAnim.frames.empty()) {
-                activeAnim.sample(animTime, *n);
-            }
+            animSaveActive();
         });
     }
     addBtn({area.x + area.w - 40 * density, by, 36 * density, bh}, "Close", Col::btn(), Col::muted(), fs, [this]() {
-        showAnimator = false;
         animPlaying = false;
+        animSaveActive();
+        showAnimator = false;
     });
 
-    // Body: left = clip list (glTF clips or .anim.json files), right = bone/timeline controls
+    // Body: left = clip list, right = tracks + timeline
     Rect body{area.x, area.y + hdrH, area.w, std::max(24.0f, area.h - hdrH)};
     float listW = std::min(130.0f * density, body.w * 0.28f);
     Rect fileRect{body.x, body.y, listW, body.h};
@@ -2202,21 +2373,25 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
             addBtn({fileRect.x + 3 * density, fy, fileRect.w - 6 * density, 16 * density}, fn,
                    sel ? Col::btnAct() : Col::btn(), Col::text(), 7.3f * density, [this, fp]() {
                        activeAnimFile = fp;
-                       AnimClip loaded;
-                       if (AnimClip::loadFromFile(currentProjectDir + "/" + fp, loaded)) {
-                           activeAnim = std::move(loaded);
-                       }
+                       AnimDoc loaded;
+                       if (AnimDoc::loadFromFile(currentProjectDir + "/" + fp, loaded)) activeAnim = std::move(loaded);
+                       else activeAnim = AnimDoc{};
+                       animDocCache[fp] = activeAnim;
+                       animTrackIdx = 0;
                        animTime = 0.0f;
                        animPlaying = false;
-                       if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode()) {
-                           n->animPath = fp;
-                           n->animAutoPlay = true;
-                           n->animLoop = activeAnim.loop;
-                           activeAnim.sample(0.0f, *n);
+                       if (SceneNode *o = animOwner()) {
+                           o->animPath = fp;
+                           o->animAutoPlay = true;
+                           o->animLoop = activeAnim.loop;
                            scene.saveToFile(currentProjectDir + "/scene.json");
                        }
+                       animApplyActive(0.0f);
                    });
             fy += 18 * density;
+        }
+        if (files.empty()) {
+            emitText("Tap New", fileRect.x + 4 * density, fy + 2 * density, 7.3f * density, Col::muted(), fileRect.w - 8 * density);
         }
     }
 
@@ -2237,7 +2412,6 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
             if (!gm->nodes.empty()) animBoneNodeIdx = (animBoneNodeIdx + 1) % (int)gm->nodes.size();
         });
 
-        // Quick bone rotation buttons (+/- 15 deg) that keyframe immediately into the glTF clip
         float rotBx = rx + 46 * density + bnW;
         struct RotCmd { const char *lbl; int axis; float deg; };
         static const RotCmd rCmds[] = {{"RX-",0,-15},{"RX+",0,15},{"RY-",1,-15},{"RY+",1,15},{"RZ-",2,-15},{"RZ+",2,15}};
@@ -2275,11 +2449,11 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
         float prog = std::clamp(animTime / maxT, 0.0f, 1.0f);
         emitRect(track.x, track.y, track.w * prog, track.h, StudioFont::rgba(52, 52, 52, 180));
         emitRect(track.x + track.w * prog - 1.5f * density, track.y, 3.0f * density, track.h, Col::accent());
-        for (int s = 0; s < 8; ++s) {
+        for (int sg = 0; sg < 8; ++sg) {
             float sw = track.w / 8.0f;
-            addHitBox({track.x + s * sw, track.y, sw, track.h}, [this, s, maxT]() {
+            addHitBox({track.x + sg * sw, track.y, sw, track.h}, [this, sg, maxT]() {
                 animPlaying = false;
-                animTime = ((float)s + 0.5f) / 8.0f * maxT;
+                animTime = ((float)sg + 0.5f) / 8.0f * maxT;
             });
         }
         if (tn->modelAnimIndex >= 0 && tn->modelAnimIndex < (int)gm->animations.size()) {
@@ -2295,52 +2469,121 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
         return;
     }
 
-    float maxT = std::max(2.5f, activeAnim.duration());
-    emitText("t=" + fmtNum(animTime) + "s / " + fmtNum(maxT) + "s   Keys: " + std::to_string(activeAnim.frames.size()),
-             tlRect.x + pad, tlRect.y + 3 * density, 7.6f * density, Col::muted(), tlRect.w - pad * 2);
+    // ---- multi-track clip editor -------------------------------------------
+    float toolbarY = tlRect.y + 3 * density;
+    float tbH = 16 * density;
+    float tx = tlRect.x + pad;
+    float tfs = 7.3f * density;
+    auto toolBtn = [&](const std::string &lbl, bool act, std::function<void()> cb) {
+        float w = std::max(30.0f * density, font.measureWidth(lbl, tfs) + 8.0f * density);
+        if (tx + w > tlRect.x + tlRect.w - pad) return;
+        addBtn({tx, toolbarY, w, tbH}, lbl, act ? Col::btnAct() : Col::btn(), Col::text(), tfs, std::move(cb));
+        tx += w + 2 * density;
+    };
+    toolBtn("+ Part", false, [this]() { animAddTrackForSelection(); });
+    toolBtn("+ Key", false, [this]() { animCaptureKey(); });
+    toolBtn("Del", false, [this]() { animDeleteKey(); });
+    toolBtn("- Trk", false, [this]() {
+        if (activeAnim.tracks.empty()) return;
+        int idx = std::clamp(animTrackIdx, 0, (int)activeAnim.tracks.size() - 1);
+        activeAnim.tracks.erase(activeAnim.tracks.begin() + idx);
+        animTrackIdx = std::max(0, idx - 1);
+        animSaveActive();
+    });
+    toolBtn("Len-", false, [this]() {
+        if (activeAnim.tracks.empty()) return;
+        activeAnim.length = std::max(0.5f, std::max(activeAnim.duration(), activeAnim.length) - 0.5f);
+        animSaveActive();
+    });
+    toolBtn("Len+", false, [this]() {
+        activeAnim.length = std::max(activeAnim.duration(), activeAnim.length) + 0.5f;
+        animSaveActive();
+    });
 
-    Rect track{tlRect.x + pad, tlRect.y + 20 * density, std::max(40.0f, tlRect.w - pad * 2), 26 * density};
+    int ntracks = (int)activeAnim.tracks.size();
+    if (ntracks > 0) animTrackIdx = std::clamp(animTrackIdx, 0, ntracks - 1);
+    else animTrackIdx = 0;
+    std::string trkName = ntracks > 0 ? activeAnim.tracks[(size_t)animTrackIdx].nodeName : "no track";
+    int keyCount = ntracks > 0 ? (int)activeAnim.tracks[(size_t)animTrackIdx].keys.size() : 0;
+    float maxT = std::max(2.5f, activeAnim.duration());
+
+    emitText("t=" + fmtNum(animTime) + "s / " + fmtNum(maxT) + "s   track: " + trkName +
+                 "   keys: " + std::to_string(keyCount),
+             tlRect.x + pad, tlRect.y + 22 * density, 7.4f * density, Col::muted(), tlRect.w - pad * 2);
+
+    float chipY = tlRect.y + 33 * density;
+    float chipH = 16 * density;
+    float chipX = tlRect.x + pad;
+    for (int i = 0; i < ntracks; ++i) {
+        const auto &tr = activeAnim.tracks[(size_t)i];
+        float w = std::max(40.0f * density, font.measureWidth(tr.nodeName, 7.2f * density) + 10.0f * density);
+        if (chipX + w > tlRect.x + tlRect.w - pad) break;
+        int idx = i;
+        addBtn({chipX, chipY, w, chipH}, tr.nodeName,
+               i == animTrackIdx ? Col::btnAct() : Col::btn(), Col::text(), 7.2f * density, [this, idx]() {
+                   animTrackIdx = idx;
+                   if (idx >= 0 && idx < (int)activeAnim.tracks.size()) {
+                       const std::string nid = activeAnim.tracks[(size_t)idx].nodeId;
+                       if (auto *n = scene.findById(nid)) {
+                           selectedId = n->id;
+                           camTargetX = n->posX; camTargetY = n->posY; camTargetZ = n->posZ;
+                       }
+                   }
+               });
+        chipX += w + 3 * density;
+    }
+    if (ntracks == 0) {
+        emitText("Select a part, then tap + Part (folders/models cannot be animated)",
+                 tlRect.x + pad, chipY + 3 * density, 7.3f * density, Col::muted(), tlRect.w - pad * 2);
+    }
+
+    float tlY = chipY + chipH + 6 * density;
+    Rect track{tlRect.x + pad, tlY, std::max(40.0f, tlRect.w - pad * 2), 26 * density};
+    float avail = tlRect.y + tlRect.h - track.y - 2 * density;
+    if (track.h > avail) track.h = std::max(10.0f, avail);
+    if (track.h <= 8.0f) return;
+
     emitRect(track.x, track.y, track.w, track.h, Col::bg());
     emitRectOutline(track.x, track.y, track.w, track.h, 1.0f, Col::border());
     float prog = std::clamp(animTime / maxT, 0.0f, 1.0f);
     emitRect(track.x, track.y, track.w * prog, track.h, StudioFont::rgba(52, 52, 52, 180));
     emitRect(track.x + track.w * prog - 1.5f * density, track.y, 3.0f * density, track.h, Col::accent());
 
-    // Step scrub buttons along track (8 segments)
-    for (int s = 0; s < 8; ++s) {
+    for (int sg = 0; sg < 8; ++sg) {
         float sw = track.w / 8.0f;
-        Rect seg{track.x + s * sw, track.y, sw, track.h};
-        addHitBox(seg, [this, s, maxT]() {
+        addHitBox({track.x + sg * sw, track.y, sw, track.h}, [this, sg, maxT]() {
             animPlaying = false;
-            animTime = ((float)s + 0.5f) / 8.0f * maxT;
-            if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode() && !activeAnim.frames.empty()) {
-                activeAnim.sample(animTime, *n);
-            }
+            animTime = ((float)sg + 0.5f) / 8.0f * maxT;
+            animApplyActive(animTime);
         });
     }
 
-    // Draw keyframe diamonds/bars and quick-select chips below track
-    float ky = track.y + track.h + 4 * density;
-    float kx = track.x;
-    for (size_t i = 0; i < activeAnim.frames.size(); ++i) {
-        const auto &kf = activeAnim.frames[i];
-        float u = std::clamp(kf.t / maxT, 0.0f, 1.0f);
-        float mx = track.x + u * track.w;
-        emitRect(mx - 2.0f * density, track.y + 3 * density, 4.0f * density, track.h - 6 * density, Col::text());
-        if (ky + 16 * density <= tlRect.y + tlRect.h - 2) {
-            std::string kl = fmtNum(kf.t) + "s";
+    if (ntracks > 0) {
+        const auto &keys = activeAnim.tracks[(size_t)animTrackIdx].keys;
+        for (const auto &kf : keys) {
+            float u = std::clamp(kf.t / maxT, 0.0f, 1.0f);
+            bool near = std::fabs(kf.t - animTime) < 0.08f;
+            emitRect(track.x + u * track.w - 2.0f * density, track.y + 2 * density,
+                     4.0f * density, track.h - 4 * density, near ? Col::accent() : Col::text());
+        }
+        float ky = track.y + track.h + 3 * density;
+        float kx = track.x;
+        for (size_t i = 0; i < keys.size(); ++i) {
+            if (ky + 16 * density > tlRect.y + tlRect.h) break;
+            std::string kl = fmtNum(keys[i].t) + "s";
             float kw = std::max(28.0f * density, font.measureWidth(kl, 7.2f * density) + 8 * density);
-            if (kx + kw <= tlRect.x + tlRect.w - pad) {
-                bool nearT = std::fabs(kf.t - animTime) < 0.08f;
-                addBtn({kx, ky, kw, 16 * density}, kl, nearT ? Col::btnAct() : Col::btn(), Col::text(), 7.2f * density, [this, i]() {
-                    animPlaying = false;
-                    animTime = activeAnim.frames[i].t;
-                    if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode()) {
-                        activeAnim.sample(animTime, *n);
-                    }
-                });
-                kx += kw + 3 * density;
-            }
+            if (kx + kw > tlRect.x + tlRect.w - pad) break;
+            bool near = std::fabs(keys[i].t - animTime) < 0.08f;
+            addBtn({kx, ky, kw, 16 * density}, kl, near ? Col::btnAct() : Col::btn(), Col::text(),
+                   7.2f * density, [this, i]() {
+                       if (animTrackIdx < 0 || animTrackIdx >= (int)activeAnim.tracks.size()) return;
+                       const auto &ks = activeAnim.tracks[(size_t)animTrackIdx].keys;
+                       if (i >= ks.size()) return;
+                       animPlaying = false;
+                       animTime = ks[i].t;
+                       animApplyActive(animTime);
+                   });
+            kx += kw + 3 * density;
         }
     }
 }
@@ -3048,17 +3291,30 @@ void StudioApp::buildModal() {
                 std::string dirPath = currentProjectDir + "/animations";
                 mkdir(dirPath.c_str(), 0755);
                 activeAnimFile = "animations/" + clean + ".anim.json";
-                activeAnim = AnimClip{};
+                activeAnim = AnimDoc{};
                 activeAnim.name = clean;
                 activeAnim.loop = true;
-                if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode()) {
-                    activeAnim.frames.push_back({0.0f, n->posX, n->posY, n->posZ, n->rotX, n->rotY, n->rotZ, n->sizeX, n->sizeY, n->sizeZ});
-                    n->animPath = activeAnimFile;
-                    n->animAutoPlay = true;
-                    n->animLoop = true;
-                    scene.saveToFile(currentProjectDir + "/scene.json");
+                activeAnim.length = 2.0f;
+                animTrackIdx = 0;
+                SceneNode *owner = animOwner();
+                // A new clip starts with a track for whichever part is selected; containers
+                // (folders / models) may own the clip but never become tracks themselves.
+                if (SceneNode *sel = selectedNode(); sel && sel->canAnimate()) {
+                    AnimTrack &tr = activeAnim.ensureTrack(*sel);
+                    tr.upsert(AnimTrack::capture(*sel, 0.0f));
+                    activeAnim.sortTracksByName();
+                    animTrackIdx = std::max(0, activeAnim.trackIndex(sel->id));
+                } else if (owner && owner->canAnimate()) {
+                    AnimTrack &tr = activeAnim.ensureTrack(*owner);
+                    tr.upsert(AnimTrack::capture(*owner, 0.0f));
+                    animTrackIdx = 0;
+                } else {
+                    appendOutput("Folders and models cannot be animated - pick a part inside.", Col::muted());
                 }
-                activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
+                animSaveActive();
+                animApplyActive(0.0f);
+                animTime = 0.0f;
+                animPlaying = false;
                 showAnimator = true;
                 modal = ModalKind::NONE;
             } else if (promptTargetKey == "NewGltfClip") {
@@ -3145,7 +3401,7 @@ std::string StudioApp::raycastPart(float sx, float sy) {
     float bestT = 1e9f;
     std::string bestId;
     for (const auto *p : nodes) {
-        if (p->locked) continue;
+        if (p->locked || !p->visible || p->transparency >= 0.99f) continue;
         float hx = p->sizeX * 0.5f, hy = p->sizeY * 0.5f, hz = p->sizeZ * 0.5f;
         float tmin = -1e9f, tmax = 1e9f;
         float ro[3] = {eye.x - p->posX, eye.y - p->posY, eye.z - p->posZ};
@@ -3394,11 +3650,25 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
                     int tapCol = std::max(0, (int)((x0 - rViewport.x - gutterW) / adv));
                     lc_editor_set_cursor_line_col(tapLine, tapCol);
                     if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(true);
-                } else if (!showProjectsTab && currentIs3D && activeScript.empty() && rViewport.contains(x0, y0) && !runningLua) {
+                } else if (!showProjectsTab && currentIs3D && activeScript.empty() && rViewport.contains(x0, y0) && !runningLua && touchMode == 1) {
                     editorFocused = false;
                     if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
+                    // Roblox-like picking: the instance under the finger is selected, never
+                    // its parent folder/model. Empty space clears the selection.
                     std::string hitId = raycastPart(x0, y0);
-                    if (!hitId.empty()) selectedId = hitId;
+                    selectedId = hitId;
+                    multiSelectedIds.clear();
+                    propsScrollY = 0.0f;
+                    if (!hitId.empty()) {
+                        // Instances show up in the inspector / tree immediately.
+                        showProperties = true;
+                        showExplorer = true;
+                    }
+                    if (!hitId.empty()) {
+                        if (auto *n = scene.findById(hitId)) {
+                            camTargetX = n->posX; camTargetY = n->posY; camTargetZ = n->posZ;
+                        }
+                    }
                 }
             }
         }

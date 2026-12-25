@@ -113,17 +113,20 @@ public:
     bool skyEditBot = false;
     int lastRequestedOrientation = -1; // -1=unset, 0=landscape, 1=portrait
 
-    // Animation editor / player state
+    // Animation editor / player state (Roblox-style multi-track clips)
     bool showAnimator = false;
-    AnimClip activeAnim;
+    AnimDoc activeAnim;
     std::string activeAnimFile;
-    std::string animTargetNodeId;
+    std::string animTargetNodeId;   // clip owner: a Model/Folder may own a clip, tracks are parts
     bool animPlaying = false;
     float animTime = 0.0f;
     float animScrollY = 0.0f;
     int animBoneNodeIdx = 0;
+    int animTrackIdx = 0;           // selected track inside activeAnim
     float gltfLiveAnimTime = 0.0f;
     std::unordered_map<std::string, GltfModelAsset> gltfCache;
+    std::unordered_map<std::string, AnimDoc> animDocCache;   // live playback cache (per clip file)
+    std::string lastAutoScrollSelection;
 
     // 3D texture atlas (1024x1024, 4x4 tiles of 256x256)
     static constexpr uint32_t kTexAtlasSize = 1024;
@@ -206,6 +209,16 @@ private:
     std::vector<std::string> listAnimationFiles() const;
     std::vector<std::string> listScriptFiles() const;
     void openAnimator(SceneNode *target);
+    SceneNode *animOwner();
+    static bool animatableNode(const SceneNode &n) { return n.canAnimate(); }
+    AnimDoc *getAnimDoc(const std::string &relPath);
+    void animApplyDoc(AnimDoc &doc, float t, const SceneNode *owner);
+    void animApplyActive(float t);
+    void animSaveActive();
+    void animFocusTrack(const SceneNode &n);
+    void animAddTrackForSelection();
+    void animCaptureKey();
+    void animDeleteKey();
     void buildAnimatorDock(const Rect &area);
     void computeLayout();
     void build3DScene();
