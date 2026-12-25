@@ -863,6 +863,9 @@ public:
         return {part.posX + lx, part.posY + ly, part.posZ + lz};
     }
 
+    // Graphics quality: primitive tessellation multiplier (0.5 = low, 1.5 = high).
+    static inline float meshDetailScale = 1.0f;
+
     static void appendPartMesh(const SceneNode &part, std::vector<MeshVertex> &out,
                                float uvU0 = 0.0f, float uvV0 = 0.0f, float uvU1 = 1.0f, float uvV1 = 1.0f) {
         float hx = part.sizeX * 0.5f, hy = part.sizeY * 0.5f, hz = part.sizeZ * 0.5f;
@@ -901,7 +904,8 @@ public:
             emitQuadUV(a0, 0.0f, 1.0f, a1, 1.0f, 1.0f, a2, 1.0f, 0.0f, a3, 0.0f, 0.0f);
         };
 
-        int segs = std::clamp(part.segments, 6, 64);
+        int segs = (int)std::lround((float)part.segments * meshDetailScale);
+        segs = std::clamp(segs, 6, 96);
 
         if (part.className == "Wedge" || part.className == "WedgePart") {
             Vec3f v[6] = {

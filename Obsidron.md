@@ -546,43 +546,73 @@ studio does not install packages itself and declares no permissions.
 
 ## 19. AI Assistant (OpenRouter)
 
-Ribbon **AI** opens a chat sheet that edits the open project for you.
+Ribbon **AI** opens the assistant. It edits the open project for you.
 
-1. Paste an OpenRouter API key (`sk-or-...`). It is stored in SharedPreferences on the
-   device and is only used as the `Authorization` header of your own requests.
-2. Pick a model: tap the model row to browse the full `GET /models` catalogue, or type any
-   model id (`Other model id...`).
-3. Describe the task ("сделай стену 20x6 и кнопку прыжка", "анимируй куб по кругу").
+### Three model roles
 
-Every request carries, in order:
+| Role | Default | What it does |
+|------|---------|--------------|
+| **Plan** | `deepseek/deepseek-r1:free` | receives the project snapshot and writes a short numbered plan (no code) |
+| **Code** | `nvidia/nemotron-3.5-super-vl:free` | turns the plan into the JSON action list that is executed |
+| **Art** | `google/gemini-2.0-flash-exp:free` | draws images (textures, panoramas) requested by `op:"image"` |
 
-- a fixed **engine brief** (`StudioApp::aiEngineBrief()`): project layout, Obsidronium
-  script syntax and API, instance properties, animation clip format, and the action
-  protocol the model must answer with;
-- a **snapshot of the project** — node tree with classes/positions/sizes, script files,
-  animation files, the selected node;
-- your request.
+Tap a role chip to pick another model. The picker is a short curated list (8 entries),
+`Other id...` for any OpenRouter id, and `Fetch all` to pull the live catalogue. Every role
+can be set independently and is remembered for the session.
 
-The answer must be one JSON object:
+`Plan first: ON` runs the planner before the coder; when the planner fails the coder runs anyway.
+If the coder returns text that is not the expected JSON, the request is sent back to the coder
+once, with the parse error attached.
 
-```json
-{"say": "what was done", "actions": [
-  {"op":"add","parent":"World3D","name":"Wall","class":"Box","pos":[0,3,0],"size":[20,6,1],"color":"#3AA7F0"},
-  {"op":"set","node":"Wall","rot":[0,90,0],"material":"Neon"},
-  {"op":"delete","node":"OldCube"},
-  {"op":"script","path":"scripts/jump.lua","content":"-- full file source\n"},
-  {"op":"anim","path":"animations/wave.anim.json","fps":30,"length":2.0,"tracks":[
-     {"node":"Wall","keys":[{"t":0,"px":0,"py":3,"pz":0,"rx":0,"ry":0,"rz":0,"sx":20,"sy":6,"sz":1},
-                            {"t":1.14,"px":0,"py":5,"pz":0,"rx":0,"ry":90,"rz":0,"sx":20,"sy":6,"sz":1}]}]},
-  {"op":"cmd","cmd":"print(#world:GetChildren())"}
-]}
-```
+### What is sent with every request
 
-`cmd` runs one Obsidronium statement (a console line), so anything the console can do is reachable. Applied
-actions are printed in the Output panel, the scene is saved, and new animation clips open
-in the animator. Refusals, HTTP errors (401 / 402 / 429) and skipped actions are reported in
-the same sheet.
+1. **The engine brief** (`StudioApp::aiEngineBrief()`, ~11 KB): what the engine literally is
+   (Obsidronium JIT, Vulkan renderer, physics), the project layout, the coordinate system and
+   units, every node class, every property with its range and meaning, what actually changes the
+   look of a part (color/transparency/texture, not `material`), light and camera rules, the
+   environment and panorama, the full script grammar and API, the animation clip format and the
+   animator's fps snapping, the console, and the action protocol with worked examples.
+2. **The project snapshot**: the node tree with classes/positions/sizes/bindings, the clip list
+   with track counts and fps, and the source of `main.obs` plus up to two game scripts (truncated).
+3. **The plan** (when enabled) and **your request**.
 
-Exports: the studio declares `android.permission.INTERNET` (needed for this bridge and for
-the engine's `net` / `http` libraries). It is a normal permission, so it never shows an
-install warning.
+Style rules in the brief forbid typographic punctuation: only ASCII, a plain hyphen `-` instead
+of em dashes, straight quotes, `...` instead of `…`. As a second line of defence every written
+file, name and label passes through `StudioApp::asciiOnly()` before it touches the project, so
+smart quotes and long dashes can never end up in a `.lua`, `.obs` or `.json`.
+
+### What the model can do
+
+| op | effect |
+|----|--------|
+| `add` | new node of any class (Box, Wedge, Sphere, Cylinder, Plane, Part, GltfModel, Model, Folder, Camera3D, DirectionalLight3D, PointLight3D, StaticBody3D, RigidBody3D, CollisionBox, CollisionSphere, Area3D, Script, TextLabel, Frame) |
+| `set` | any property: pos/size/rot/color/transparent/collidable/static/castShadow/segments/fov/energy/range, sky time of day and panorama, model and animation binding, label text |
+| `delete` | remove a node by name or id |
+| `script` | write a complete `scripts/*.lua`, `*.obs` or `main.obs` |
+| `anim` | write `animations/*.anim.json` with arbitrary key times (snapped to 1/fps), fps and loop |
+| `image` | draw an image with the Art model and save it to `assets/`, then apply it as a sky panorama or as a part texture |
+| `cmd` | run one Obsidronium statement in the console |
+
+Applied actions are printed in Output, `scene.json` is saved, new clips open in the animator and
+new images are applied to their target. Failures (401 key, 402 credits, 429 rate limit, invalid
+JSON) are reported in the sheet.
+
+## 20. Graphics and shaders
+
+Settings -> **Graphics / Shaders...**:
+
+- **Preset**: Performance / Balanced / Quality (cyclic). Balanced is the default.
+- **Shadows**: `Off` / `Fast` (one tap, harder edge) / `Soft 3x3` (3x3 PCF). Setting a custom
+  value switches the preset label to `Custom`.
+- **Shadow %**: strength of the shadow term blended over the lit color (40 / 70 / 100).
+- **Mesh**: tessellation multiplier applied to every primitive at frame build time
+  (Low = 0.5x, Normal = 1x, High = 1.5x, clamped to 6..96 segments). Per-part `Segments` in the
+  inspector still wins on top of it.
+- **Sky**: panorama grid density 12x6 / 32x16 / 48x24.
+- **Draw dist**: parts farther than 30/45/60/90 units from the camera are skipped (Off = all).
+- **Grid**: editor grid / wireframes; it is always off in the exported game unless enabled.
+
+Renderer side: the shadow pass is skipped entirely when shadows are `Off`, the shadow map texel
+size is a push constant (no hardcoded `1/1024`), soft shadows use 9 taps and fast uses 1 tap, and
+the strength blends the shadow over the lit color. Settings are stored in `<projects>/graphics.json`
+and are read by both the studio and the exported game at start.

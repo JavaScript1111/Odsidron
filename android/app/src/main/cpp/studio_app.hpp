@@ -37,6 +37,8 @@ struct StudioCallbacks {
     // through StudioApp::onAiResult().
     std::function<void(const std::string &key, const std::string &model,
                        const std::string &system, const std::string &user)> aiChat;
+    std::function<void(const std::string &key, const std::string &model,
+                       const std::string &prompt, const std::string &tag)> aiImage;
     std::function<void(const std::string &key)> aiListModels;
     std::function<void(const std::string &key)> saveAiKey;
     std::function<std::string()> loadAiKey;
@@ -48,11 +50,23 @@ struct StudioCallbacks {
     std::function<void(int family, int size, int theme, int tabSpaces, bool lineNums, const std::string &customFont)> savePrefs;
 };
 
+// Graphics / shader quality. Values are applied live to the frame builder and to the
+// mesh shader push constants; they are stored in <projects>/graphics.json.
+struct GraphicsSettings {
+    int preset = 1;              // 0 performance, 1 balanced, 2 quality, 3 custom
+    int shadowMode = 1;          // 0 off, 1 fast (1 tap), 2 soft (3x3 PCF)
+    float shadowStrength = 1.0f; // 0..1 blend of the shadow term
+    int meshDetail = 1;          // 0 = half segments, 1 = as authored, 2 = 1.5x
+    float cullDistance = 0.0f;   // 0 = draw everything
+    int skyDetail = 1;           // 0 = 12x6 panorama grid, 1 = 32x16, 2 = 48x24
+    bool gridInGame = true;      // editor grid + wireframes
+};
+
 class StudioApp {
 public:
     enum class RibbonTab { PROJECTS, HOME, CREATE, VIEW, SCRIPTS };
     enum class ToolMode { SELECT, MOVE, SCALE, ROTATE };
-    enum class ModalKind { NONE, INSERT, COLOR, MATERIAL, SHAPE, SETTINGS, TEXT_PROMPT, NEW_PROJECT, REPARENT, SKY, EXPORT, AI, AI_MODELS };
+    enum class ModalKind { NONE, INSERT, COLOR, MATERIAL, SHAPE, SETTINGS, TEXT_PROMPT, NEW_PROJECT, REPARENT, SKY, EXPORT, AI, AI_MODELS, GRAPHICS };
 
     float width = 1080.0f;
     float height = 2200.0f;
@@ -76,6 +90,10 @@ public:
     bool showProperties = true;
     bool showOutput = true;
     bool showGrid = true;
+    GraphicsSettings gfx;
+    void loadGraphics();
+    void saveGraphics();
+    void applyGraphicsPreset(int preset);
     bool showColliders = true;
     bool showShadows = true;
     bool useCamera3DInPlay = true;
@@ -116,7 +134,19 @@ public:
     // AI assistant (OpenRouter). The key never leaves the device except as the
     // Authorization header of the request it authorises.
     std::string aiKey;
-    std::string aiModel = "openai/gpt-4o-mini";
+    // Three roles: 0 = planner, 1 = coder, 2 = image painter.
+    std::string aiModelPlan = "deepseek/deepseek-r1:free";
+    std::string aiModelCode = "nvidia/nemotron-3.5-super-vl:free";
+    std::string aiModelImage = "google/gemini-2.0-flash-exp:free";
+    int aiModelRole = 1;
+    bool aiPlanFirst = true;
+    std::string aiPlanText;
+    std::string aiLastRaw;
+    int aiPhase = 0;             // 0 idle, 1 plan, 2 code, 3 repair
+    struct AiImageJob { std::string prompt, target, path; };
+    std::vector<AiImageJob> aiImageQueue;
+    AiImageJob aiImageCurrent;
+    int aiImageSeq = 0;
     std::string aiPrompt;
     std::string aiStatus;
     std::string aiLastReply;
@@ -221,8 +251,16 @@ public:
     void setAppIconPath(const std::string &absPath) { exportSettings.iconPath = absPath; }
     void onAiResult(bool ok, const std::string &content);
     void onAiModels(const std::string &list);
+    void onAiImageResult(bool ok, const std::string &payload);
     void aiSend();
-    void aiApplyResponse(const std::string &content);
+    void aiCodeStep();
+    void aiRepairStep(const std::string &reason);
+    void aiPumpImages();
+    std::string aiModelFor(int role) const;
+    void aiSetModelFor(int role, const std::string &id);
+    std::string aiProjectContext();
+    static std::string asciiOnly(const std::string &in);
+    bool aiApplyResponse(const std::string &content);
     bool aiApplyAction(const JsonVal &a);
     void aiApplyProps(SceneNode &n, const JsonVal &a);
     SceneNode *aiFindNode(const std::string &ref);

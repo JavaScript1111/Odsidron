@@ -375,6 +375,54 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     }
 
     @SuppressWarnings("unused")
+    public void nativeCbAiImage(String key, String model, String prompt, String tag) {
+        new Thread(() -> {
+            try {
+                if (key == null || key.trim().isEmpty()) throw new IllegalStateException("OpenRouter key is empty");
+                JSONObject body = new JSONObject();
+                body.put("model", model == null || model.trim().isEmpty()
+                        ? "google/gemini-2.0-flash-exp:free" : model.trim());
+                JSONObject user = new JSONObject().put("role", "user").put("content", prompt);
+                body.put("messages", new JSONArray().put(user));
+                body.put("modalities", new JSONArray().put("image").put("text"));
+                String raw = openRouter("https://openrouter.ai/api/v1/chat/completions", "POST",
+                                        body.toString(), key.trim());
+                JSONObject json = new JSONObject(raw);
+                JSONObject msg = json.getJSONArray("choices").getJSONObject(0).getJSONObject("message");
+                String dataUrl = "";
+                JSONArray imgs = msg.optJSONArray("images");
+                if (imgs != null && imgs.length() > 0) {
+                    JSONObject first = imgs.optJSONObject(0);
+                    if (first != null && first.optJSONObject("image_url") != null) {
+                        dataUrl = first.getJSONObject("image_url").optString("url", "");
+                    }
+                }
+                if (dataUrl.isEmpty() && msg.opt("content") instanceof JSONArray) {
+                    JSONArray parts = msg.optJSONArray("content");
+                    for (int i = 0; i < parts.length(); i++) {
+                        JSONObject part = parts.optJSONObject(i);
+                        if (part != null && part.optJSONObject("image_url") != null) {
+                            dataUrl = part.getJSONObject("image_url").optString("url", "");
+                            if (!dataUrl.isEmpty()) break;
+                        }
+                    }
+                }
+                if (dataUrl.isEmpty()) {
+                    String text = msg.optString("content", "");
+                    throw new IllegalStateException("Model returned no image" +
+                        (text.isEmpty() ? "" : ": " + text));
+                }
+                int comma = dataUrl.indexOf(',');
+                String b64 = (dataUrl.startsWith("data:") && comma > 0)
+                        ? dataUrl.substring(comma + 1) : dataUrl;
+                nativeStudioAiImage(true, b64);
+            } catch (Exception e) {
+                nativeStudioAiImage(false, describeAiError(e));
+            }
+        }, "ObsidianAiImage").start();
+    }
+
+    @SuppressWarnings("unused")
     public void nativeCbAiModels(String key) {
         new Thread(() -> {
             try {
@@ -756,6 +804,7 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     private static native void nativeStudioSetAppIcon(String absPath);
     private static native void nativeStudioAiResult(boolean ok, String content);
     private static native void nativeStudioAiModels(String list);
+    private static native void nativeStudioAiImage(boolean ok, String payload);
     private static native void nativeStudioApplyModel(String nodeId, String relPath);
     private static native void nativeStudioApkResult(boolean ok, String msg);
     private static native void nativeStudioDestroy();

@@ -81,6 +81,14 @@ jobs:
             echo "::error file=${apk}::APK requests REQUEST_INSTALL_PACKAGES"
             exit 1
           fi
+      - name: Verify AI model roles
+        working-directory: .
+        shell: bash
+        run: |
+          grep -q 'nvidia/nemotron-3.5-super-vl:free' android/app/src/main/cpp/studio_app.hpp
+          grep -q 'aiModelPlan' android/app/src/main/cpp/studio_app.hpp
+          grep -q 'aiModelImage' android/app/src/main/cpp/studio_app.hpp
+          grep -q 'nativeCbAiImage' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
       - name: Verify AI bridge (INTERNET permission)
         working-directory: android
         shell: bash

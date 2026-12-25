@@ -898,7 +898,8 @@ void drawStudio(StudioApp *app, float density) {
         VkRenderPassBeginInfo shRp{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, r.shadowRenderPass,
             r.shadowFb, {{0, 0}, {kShadowSize, kShadowSize}}, 1, &shClr};
         vkCmdBeginRenderPass(f.cmd, &shRp, VK_SUBPASS_CONTENTS_INLINE);
-        if (app && app->has3DViewportVisible && !app->frame3DShadowCasters.empty() && f.vb3d.buf) {
+        if (app && app->gfx.shadowMode != 0 && app->has3DViewportVisible &&
+            !app->frame3DShadowCasters.empty() && f.vb3d.buf) {
             VkViewport shVp{0, 0, (float)kShadowSize, (float)kShadowSize, 0.0f, 1.0f};
             VkRect2D shSc{{0, 0}, {kShadowSize, kShadowSize}};
             vkCmdSetViewport(f.cmd, 0, 1, &shVp);
@@ -960,6 +961,9 @@ void drawStudio(StudioApp *app, float density) {
                 Push3D p3{};
                 std::memcpy(p3.mvp, app->viewProj, sizeof(p3.mvp));
                 p3.flags[0] = 0.0f; // lit + shadows
+                p3.flags[1] = 1.0f / (float)kShadowSize;   // shadow texel size
+                p3.flags[2] = app->gfx.shadowMode >= 2 ? 1.0f : 0.0f;  // soft PCF
+                p3.flags[3] = app->gfx.shadowMode == 0 ? 0.0f : app->gfx.shadowStrength;
 
                 if (!app->frame3DMesh.empty()) {
                     vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r.pipe3DMesh);

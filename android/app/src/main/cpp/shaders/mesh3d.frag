@@ -16,7 +16,7 @@ layout(set = 0, binding = 2) uniform sampler2D u_tex;
 
 layout(push_constant) uniform Push {
     mat4 mvp;
-    vec4 flags; // x = unlit (1.0 = unlit)
+    vec4 flags; // x = unlit, y = shadow texel size, z = soft PCF, w = shadow strength
 } pc;
 
 void main() {
@@ -31,21 +31,31 @@ void main() {
     float diff = max(dot(n, l), 0.0);
     float hemi = n.y * 0.14 + 0.14;
 
+    float strength = clamp(pc.flags.w, 0.0, 1.0);
     float shadow = 1.0;
-    if (diff > 0.03) {
+    if (diff > 0.03 && strength > 0.001) {
         vec3 proj = in_shadow_pos.xyz / max(in_shadow_pos.w, 0.0001);
         vec2 suv = proj.xy * 0.5 + 0.5;
         if (suv.x > 0.01 && suv.x < 0.99 && suv.y > 0.01 && suv.y < 0.99 && proj.z > 0.0 && proj.z < 1.0) {
             float bias = max(0.016 * (1.0 - diff), 0.0065);
-            vec2 texelSz = vec2(1.0 / 1024.0);
-            float litSum = 0.0;
-            for (int ox = 0; ox <= 1; ++ox) {
-                for (int oy = 0; oy <= 1; ++oy) {
-                    float d = texture(u_shadow, suv + (vec2(ox, oy) - 0.5) * texelSz).r;
-                    litSum += (proj.z - bias <= d) ? 1.0 : 0.0;
+            float texel = pc.flags.y > 0.0 ? pc.flags.y : (1.0 / 1024.0);
+            vec2 texelSz = vec2(texel);
+            if (pc.flags.z > 0.5) {
+                // Soft: 3x3 PCF around the sample.
+                float litSum = 0.0;
+                for (int ox = -1; ox <= 1; ++ox) {
+                    for (int oy = -1; oy <= 1; ++oy) {
+                        float d = texture(u_shadow, suv + vec2(float(ox), float(oy)) * texelSz).r;
+                        litSum += (proj.z - bias <= d) ? 1.0 : 0.0;
+                    }
                 }
+                shadow = mix(0.35, 1.0, litSum / 9.0);
+            } else {
+                // Fast: one tap, harder edge.
+                float d = texture(u_shadow, suv).r;
+                shadow = (proj.z - bias <= d) ? 1.0 : 0.45;
             }
-            shadow = mix(0.45, 1.0, litSum * 0.25);
+            shadow = mix(1.0, shadow, strength);
         }
     }
 
