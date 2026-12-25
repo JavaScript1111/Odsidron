@@ -394,11 +394,13 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
                 // Server-sent events: every "data:" line carries a content delta, so the chat can
                 // show progress instead of freezing until the whole answer is finished.
                 StringBuilder full = new StringBuilder();
+                StringBuilder raw = new StringBuilder();
                 long lastPush = 0;
                 try (BufferedReader br = new BufferedReader(
                         new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = br.readLine()) != null) {
+                        if (raw.length() < 200000) raw.append(line).append('\n');
                         if (!line.startsWith("data:")) continue;
                         String data = line.substring(5).trim();
                         if (data.isEmpty() || data.equals("[DONE]")) {
@@ -422,6 +424,21 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
                         if (now - lastPush > 150) {
                             lastPush = now;
                             nativeStudioAiStream(full.toString());
+                        }
+                    }
+                }
+                if (full.length() == 0) {
+                    // Some providers ignore "stream" and answer with one JSON document.
+                    String text = raw.toString().trim();
+                    if (text.startsWith("{")) {
+                        try {
+                            JSONObject whole = new JSONObject(text);
+                            JSONArray ch = whole.optJSONArray("choices");
+                            if (ch != null && ch.length() > 0) {
+                                JSONObject msg = ch.getJSONObject(0).optJSONObject("message");
+                                if (msg != null) full.append(msg.optString("content", ""));
+                            }
+                        } catch (Exception ignored) {
                         }
                     }
                 }
