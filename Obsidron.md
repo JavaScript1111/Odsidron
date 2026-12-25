@@ -744,3 +744,34 @@ mailbox presents as soon as a frame is ready.
 
 Settings -> Graphics keeps the presets. **Performance** is the one to use on a phone: low mesh detail
 (the same sphere becomes 432 vertices instead of 3 888), fast shadows, 45 units of draw distance.
+
+## 24. Fixed: 30 FPS, invisible gizmo arrows, AI losing work
+
+**Why the app sat at exactly 30 FPS.** `doFrame()` drew first and asked Choreographer for the next
+frame afterwards. `nativeVulkanDraw()` blocks inside present until the next vertical sync, so by the
+time the request went in, that sync had already passed and the callback was scheduled for the one
+after it - one frame every two syncs, which is 30 Hz on a 60 Hz screen no matter how fast the frame
+really was. The request is now posted at the *top* of `doFrame()` (both `MainActivity` and
+`GamePlayerActivity`), and the swapchain keeps three images instead of two so a slow frame does not
+stall the CPU behind the display.
+
+**Gizmo arrows.** A Vulkan line is exactly one physical pixel wide, and the move/scale/rotate axes
+were drawn as single lines - on a phone that is a hairline. The axes are now drawn in screen space
+(`StudioApp::drawGizmo2D()`) as a thick shaft plus a filled arrow head plus a dot on the pivot,
+sized from the screen density. The projected tips that dragging uses are unchanged, so the hit area
+still lines up with what you see.
+
+**AI turning the project back.** Two guards, both in `ai_guards.hpp` and covered by
+`android/tests/test_ai_guards.cpp` (CI step **Verify AI edit guards**):
+
+1. An answer may only delete a part if it created that part in the same answer, or if the request
+   itself asked to remove something ("delete", "remove", "убери", "удали", "очисти"...). Otherwise
+   the delete is skipped and the status line says `kept N existing part(s)`.
+2. Every AI turn first copies `scene.json` to `_ai_backup/`, and if an answer would drop more than
+   20% of the nodes without a delete request, the scene is restored from that snapshot and the chat
+   says so. "Undo AI" now rolls the scene back as well, not just the scripts.
+
+**A script the AI wrote was missing from the panel.** It existed as a file and as a tab, but the
+Explorer draws the scene tree, and nothing had created a `Script` node for it. `aiWriteScript()` now
+adds one under the `Scripts` service (creating the service if the project has none) and saves
+`scene.json`, so the file shows up in the tree immediately.

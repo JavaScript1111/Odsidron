@@ -347,7 +347,9 @@ void createSwapchain(VkSwapchainKHR old = VK_NULL_HANDLE) {
     } else {
         r.extent = caps.minImageExtent;
     }
-    uint32_t imgCount = caps.minImageCount + 1;
+    // Three images: with two, the CPU has to wait for the previous frame to be shown before it can
+    // start the next one, and every hiccup costs a full vertical sync.
+    uint32_t imgCount = caps.minImageCount + 2;
     if (caps.maxImageCount && imgCount > caps.maxImageCount) imgCount = caps.maxImageCount;
 
     VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;

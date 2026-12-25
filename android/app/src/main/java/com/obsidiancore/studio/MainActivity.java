@@ -219,6 +219,10 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     @Override
     public void doFrame(long frameTimeNanos) {
         if (!runningLoop) return;
+        // Post the next frame FIRST. nativeVulkanDraw() blocks inside present until the next
+        // vertical sync, and posting the callback after that point schedules it for the sync
+        // after the one we just missed - which pins the whole app to 30 Hz on a 60 Hz screen.
+        Choreographer.getInstance().postFrameCallback(this);
         float dt = 0.016f;
         if (lastFrameNs != 0L) {
             dt = Math.max(0.001f, Math.min(0.05f, (frameTimeNanos - lastFrameNs) / 1_000_000_000.0f));
@@ -226,7 +230,6 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
         lastFrameNs = frameTimeNanos;
         nativeStudioStep(dt);
         if (surfaceReady) nativeVulkanDraw();
-        Choreographer.getInstance().postFrameCallback(this);
     }
 
     private void importCustomFont(Uri uri) {

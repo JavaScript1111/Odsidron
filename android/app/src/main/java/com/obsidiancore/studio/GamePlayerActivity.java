@@ -169,6 +169,10 @@ public class GamePlayerActivity extends AppCompatActivity implements Choreograph
     @Override
     public void doFrame(long frameTimeNanos) {
         if (!runningLoop) return;
+        // Post the next frame FIRST. nativeVulkanDraw() blocks inside present until the next
+        // vertical sync, and posting the callback after that point schedules it for the sync
+        // after the one we just missed - which pins the whole app to 30 Hz on a 60 Hz screen.
+        Choreographer.getInstance().postFrameCallback(this);
         float dt = 0.016f;
         if (lastFrameNs != 0L) {
             dt = Math.max(0.001f, Math.min(0.05f, (frameTimeNanos - lastFrameNs) / 1_000_000_000.0f));
@@ -176,7 +180,6 @@ public class GamePlayerActivity extends AppCompatActivity implements Choreograph
         lastFrameNs = frameTimeNanos;
         nativePlayerStep(dt);
         if (surfaceReady) nativeVulkanDraw();
-        Choreographer.getInstance().postFrameCallback(this);
     }
 
     private final class PlayerSurfaceView extends SurfaceView implements SurfaceHolder.Callback {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #define STB_TRUETYPE_IMPLEMENTATION
+#include "ai_guards.hpp"
 #include "studio_app.hpp"
 #include "ai_examples.hpp"
 #include "obsidian_core.h"
@@ -1535,6 +1536,7 @@ void StudioApp::buildFrame(float w, float h, float d) {
         build3DScene();
         buildSkyGeometry(rViewport);
         pushBatch(true, rViewport);
+        drawGizmo2D();
         std::vector<const SceneNode *> uiNodes;
         scene.collectUi(uiNodes);
         for (const auto *u : uiNodes) {
@@ -1952,13 +1954,61 @@ void StudioApp::build3DScene() {
                 uint32_t cols[3] = {StudioFont::rgba(239,68,68), StudioFont::rgba(34,197,94), StudioFont::rgba(59,130,246)};
                 float bx = 0, by = 0;
                 projectPoint(orig, bx, by);
+                (void)cols;
                 for (int ax = 0; ax < 3; ++ax) {
-                    addLine(frame3DOverlayLines, orig, tips[ax], cols[ax]);
+                    // The arrow itself is drawn in 2D (drawGizmo2D), because a line in Vulkan is
+                    // exactly one physical pixel wide and is invisible on a phone screen.
                     float sx = 0, sy = 0;
                     if (projectPoint(tips[ax], sx, sy)) gizmoTips.push_back({ax, sx, sy, bx, by});
                 }
             }
         }
+    }
+}
+
+// Move/scale/rotate arrows in screen space: a thick shaft, a filled head and a dot on the pivot,
+// so they stay readable at any camera distance and on any screen density.
+void StudioApp::drawGizmo2D() {
+    if (gizmoTips.empty() || runningLua || uiBatches.empty()) return;
+    auto &v = uiBatches.back().verts;
+    const float u = 1.5f / StudioFont::kAtlasSize;
+    auto tri = [&](float ax, float ay, float bx, float by, float cx, float cy, uint32_t col) {
+        v.push_back({ax, ay, u, u, col});
+        v.push_back({bx, by, u, u, col});
+        v.push_back({cx, cy, u, u, col});
+    };
+    float shaftHalf = std::max(1.6f, 1.1f * density);
+    float headLen = std::max(9.0f, 7.0f * density);
+    float headHalf = std::max(5.0f, 3.6f * density);
+    for (const auto &gt : gizmoTips) {
+        float dx = gt.sx - gt.bx, dy = gt.sy - gt.by;
+        float len = std::hypot(dx, dy);
+        if (len < 6.0f) continue;
+        float ux = dx / len, uy = dy / len;
+        float px = -uy, py = ux;
+        uint32_t col = (gt.axis == 0) ? StudioFont::rgba(248, 88, 88, 255)
+                     : (gt.axis == 1) ? StudioFont::rgba(70, 214, 110, 255)
+                                      : StudioFont::rgba(80, 150, 255, 255);
+        // Keep the head inside the shaft, so a short arrow still looks like an arrow.
+        float hl = std::min(headLen, len * 0.6f);
+        float hh = std::min(headHalf, len * 0.32f);
+        float ex = gt.sx - ux * hl, ey = gt.sy - uy * hl;
+        // shaft
+        v.push_back({gt.bx + px * shaftHalf, gt.by + py * shaftHalf, u, u, col});
+        v.push_back({ex + px * shaftHalf, ey + py * shaftHalf, u, u, col});
+        v.push_back({ex - px * shaftHalf, ey - py * shaftHalf, u, u, col});
+        v.push_back({gt.bx + px * shaftHalf, gt.by + py * shaftHalf, u, u, col});
+        v.push_back({ex - px * shaftHalf, ey - py * shaftHalf, u, u, col});
+        v.push_back({gt.bx - px * shaftHalf, gt.by - py * shaftHalf, u, u, col});
+        // head
+        tri(ex + px * hh, ey + py * hh, gt.sx, gt.sy, ex - px * hh, ey - py * hh, col);
+    }
+    if (!gizmoTips.empty()) {
+        // Pivot dot, drawn once, in the middle of the axes.
+        float cx = gizmoTips[0].bx, cy = gizmoTips[0].by;
+        float r = std::max(3.5f, 2.4f * density);
+        emitCircle(cx, cy, r, StudioFont::rgba(236, 236, 236, 235));
+        emitCircle(cx, cy, r * 0.55f, StudioFont::rgba(30, 30, 30, 235));
     }
 }
 
@@ -3615,6 +3665,7 @@ bool StudioApp::aiApplyAction(const JsonVal &a) {
         std::string addedId = node.id;
         std::string addedName = node.name;
         parent->children.push_back(std::move(node));
+        aiCreatedThisTurn.insert(addedId);
         selectedId = addedId;
         camTargetX = parent->children.back().posX;
         camTargetY = parent->children.back().posY;
@@ -3636,6 +3687,13 @@ bool StudioApp::aiApplyAction(const JsonVal &a) {
         if (!n || n == &scene.root) return false;
         std::string name = n->name;
         std::string id = n->id;
+        // Only what this answer created, or an explicit "delete X" from the user, may remove parts.
+        if (!aiTurnMayDelete && aiCreatedThisTurn.find(id) == aiCreatedThisTurn.end()) {
+            ++aiSkippedDeletes;
+            appendOutput("AI: kept '" + name + "' - say \"delete " + name + "\" to remove it",
+                         Col::muted());
+            return false;
+        }
         if (SceneNode *parent = scene.findParentOf(id)) {
             auto &kids = parent->children;
             kids.erase(std::remove_if(kids.begin(), kids.end(),
@@ -3728,6 +3786,8 @@ bool StudioApp::aiApplyAction(const JsonVal &a) {
     return false;
 }
 
+static int countNodesStatic(const SceneNode &n);
+
 bool StudioApp::aiApplyResponse(const std::string &content) {
     std::string text = content;
     auto fence = text.find("```");
@@ -3758,12 +3818,39 @@ bool StudioApp::aiApplyResponse(const std::string &content) {
     }
     aiAppliedActions = applied;
     obsidianSetBreadcrumb("ai_apply");
+    // Safety net: a model that "starts over" can quietly drop most of the scene. If the node
+    // count collapses without an explicit delete request, put the snapshot back instead of
+    // keeping the loss. This is the "добавил поезд, а потом всё вернулось назад" bug.
+    int nodesAfter = countNodesStatic(scene.root);
+    if (applied > 0 && !aiTurnMayDelete && AiGuards::dropsTooMuch(aiSceneNodesBefore, nodesAfter)) {
+        std::ifstream backup(currentProjectDir + "/_ai_backup/scene.json", std::ios::binary);
+        if (backup) {
+            std::stringstream ss;
+            ss << backup.rdbuf();
+            std::ofstream out(currentProjectDir + "/scene.json", std::ios::binary | std::ios::trunc);
+            if (out) {
+                out << ss.str();
+                out.close();
+                scene = StudioScene::loadOrCreate(currentProjectDir);
+                appendOutput("AI: that answer would have removed " +
+                                 std::to_string(aiSceneNodesBefore - nodesAfter) +
+                                 " part(s), so the scene was restored from the snapshot",
+                             Col::red());
+                aiPushMsg(false, "[scene restored: the answer tried to drop existing parts]");
+                aiStatus = "Scene restored - nothing was lost";
+                aiBusy = false;
+                return true;
+            }
+        }
+    }
     if (applied > 0) {
         scene.saveToFile(currentProjectDir + "/scene.json");
         if (!animAutoKeyDirty) animSaveActive();
     }
     aiStatus = "Applied " + std::to_string(applied) + " action" + (applied == 1 ? "" : "s");
     if (failed > 0) aiStatus += ", " + std::to_string(failed) + " skipped";
+    if (aiSkippedDeletes > 0)
+        aiStatus += ", kept " + std::to_string(aiSkippedDeletes) + " existing part(s)";
     // The chat remembers what the model did, not the raw JSON: that keeps the next turn
     // cheap while still telling the model which files and nodes it created.
     std::string memory = say;
@@ -3884,6 +3971,48 @@ int StudioApp::restoreAiBackups(bool report) {
     return restored;
 }
 
+// "Delete that", "remove the walls", "убери куб": only an explicit request may remove existing
+// nodes. Models like to "clean up" the scene while doing something else, which used to wipe work.
+bool StudioApp::aiTextAsksToDelete(const std::string &text) { return AiGuards::textAsksToDelete(text); }
+
+static int countNodesStatic(const SceneNode &n) {
+    int total = 1;
+    for (const auto &c : n.children) total += countNodesStatic(c);
+    return total;
+}
+
+// A script written by the AI exists as a file and a tab, but the Explorer draws the scene tree,
+// so without a node the file looked missing ("я его сверху вижу, а в панельке нет").
+void StudioApp::aiRegisterScriptNode(const std::string &rel) {
+    if (rel.empty() || currentProjectDir.empty()) return;
+    bool present = false;
+    std::function<void(const SceneNode &)> scan = [&](const SceneNode &n) {
+        if (n.scriptPath == rel) present = true;
+        for (const auto &c : n.children) scan(c);
+    };
+    scan(scene.root);
+    if (present) return;
+    SceneNode *service = scene.findService("Scripts");
+    if (!service) {
+        SceneNode scripts = StudioScene::makeNode(scene.genId(), "Scripts", "Scripts");
+        scripts.expanded = true;
+        scene.root.children.push_back(std::move(scripts));
+        service = &scene.root.children.back();
+    }
+    std::string stem = rel;
+    auto slash = stem.find_last_of('/');
+    if (slash != std::string::npos) stem = stem.substr(slash + 1);
+    auto dot = stem.find('.');
+    if (dot != std::string::npos) stem = stem.substr(0, dot);
+    if (stem.empty()) stem = "Script";
+    SceneNode node = StudioScene::makeNode(scene.genId(), stem, "Script");
+    node.scriptPath = rel;
+    service->children.push_back(std::move(node));
+    service->expanded = true;
+    scene.saveToFile(currentProjectDir + "/scene.json");
+    appendOutput("AI: '" + stem + "' is in the Scripts folder of the tree", Col::muted());
+}
+
 // Writes one script through the guard: syntax check, main.obs protection, backup.
 // "main.obs" is never replaced by the AI: its content is stored as an extra module and
 // a single require() line is injected, so the entry point of the template keeps working.
@@ -3932,9 +4061,11 @@ bool StudioApp::aiWriteScript(const std::string &relIn, const std::string &conte
     }
     aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("script ") + rel;
     pushGameConsole("AI wrote " + rel, false);
-    // Make the generated file reachable: it shows up as a tab in the script bar immediately.
+    // Make the generated file reachable: it shows up as a tab in the script bar immediately,
+    // and as a Script node in the Explorer tree (that is what the panel draws).
     if (std::find(openScripts.begin(), openScripts.end(), rel) == openScripts.end())
         openScripts.push_back(rel);
+    aiRegisterScriptNode(rel);
     appendOutput("AI: wrote " + rel + " (" + std::to_string(content.size()) + " bytes, syntax ok)",
                  Col::green());
     return true;
@@ -4162,6 +4293,13 @@ void StudioApp::aiSend() {
     if (runningLua) stopSim();
     if (currentIs3D) scene.saveToFile(currentProjectDir + "/scene.json");
     saveActiveScript();
+    // Snapshot the project files and the scene as they are now, so "Undo AI" can put the whole
+    // turn back - not just the scripts. This is also what brings a project back after a crash.
+    aiBackupFile("scene.json");
+    aiTurnMayDelete = aiTextAsksToDelete(text);
+    aiCreatedThisTurn.clear();
+    aiSkippedDeletes = 0;
+    aiSceneNodesBefore = countNodesStatic(scene.root);
     aiPrompt.clear();
     aiPromptFocused = false;
     if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);

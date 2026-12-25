@@ -284,6 +284,13 @@ public:
     void recoverAfterCrash();
     bool validateScripts(std::string &firstError);
     bool aiWriteScript(const std::string &rel, const std::string &content, std::string &err);
+    // The Explorer draws nodes, not files: a script written by the AI needs a Script node too.
+    void aiRegisterScriptNode(const std::string &rel);
+    bool aiTextAsksToDelete(const std::string &text);
+    bool aiTurnMayDelete = false;
+    std::unordered_set<std::string> aiCreatedThisTurn;
+    int aiSkippedDeletes = 0;
+    int aiSceneNodesBefore = 0;
     void aiBackupFile(const std::string &rel);
     int restoreAiBackups(bool report);
     bool aiInjectRequire(const std::string &module);
@@ -384,6 +391,7 @@ private:
     void buildAnimatorDock(const Rect &area);
     void computeLayout();
     void build3DScene();
+    void drawGizmo2D();
     void build2DScene(const Rect &area);
     void renderLuaDrawOverlay(const Rect &area, bool applyClearColor);
     void buildProjectsTab(const Rect &area);
