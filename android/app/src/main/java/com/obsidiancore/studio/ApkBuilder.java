@@ -262,10 +262,13 @@ final class ApkBuilder {
         byte[] tail = Arrays.copyOfRange(axml, tailOff, tailOff + Math.max(0, tailLen));
 
         // Locate versionName / versionCode inside the manifest element before patching
-        // anything, so we patch the attribute's own string index, not a guess.
+        // anything, so we patch the attributes own string index instead of guessing.
+        // attributeStart is a byte offset from the attrExt structure; if a manifest is
+        // written with it relative to the chunk instead, the second base covers that.
         int versionNameStrIdx = -1;
         int versionCodeAttrOff = -1;
-        {
+        int[] attrBases = {0, 1};
+        for (int variant : attrBases) {
             int off = 0;
             while (off + 8 <= tail.length) {
                 int type = readU16(tail, off);
@@ -273,12 +276,12 @@ final class ApkBuilder {
                 int chunkSize = readI32(tail, off + 4);
                 if (chunkSize <= 0 || off + chunkSize > tail.length) break;
                 if (type == 0x0102 && headerSize >= 16) {
-                    // START_ELEMENT body: line/comment/ns/name, then attributeStart/Size/Count.
-                    int body = off + headerSize;
-                    int attrStart = readU16(tail, body + 16);
-                    int attrSize = readU16(tail, body + 18);
-                    int attrCount = readU16(tail, body + 20);
-                    int attrBase = off + attrStart;
+                    int attrExt = off + headerSize;
+                    if (attrExt + 20 > tail.length) break;
+                    int attrStart = readU16(tail, attrExt + 8);
+                    int attrSize = readU16(tail, attrExt + 10);
+                    int attrCount = readU16(tail, attrExt + 12);
+                    int attrBase = (variant == 0) ? (attrExt + attrStart) : (off + attrStart);
                     int step = Math.max(attrSize, 20);
                     for (int i = 0; i < attrCount; i++) {
                         int a = attrBase + i * step;
@@ -288,7 +291,8 @@ final class ApkBuilder {
                         String attrName = strings[nameIdx];
                         int dataType = tail[a + 15] & 0xFF;
                         if ("versionName".equals(attrName) && dataType == 0x03) {
-                            versionNameStrIdx = readI32(tail, a + 16);
+                            int strIdx = readI32(tail, a + 16);
+                            if (strIdx >= 0 && strIdx < strCount) versionNameStrIdx = strIdx;
                         } else if ("versionCode".equals(attrName)) {
                             versionCodeAttrOff = a;
                         }
@@ -296,6 +300,7 @@ final class ApkBuilder {
                 }
                 off += chunkSize;
             }
+            if (versionCodeAttrOff >= 0 && versionNameStrIdx >= 0) break;
         }
 
         for (int i = 0; i < strCount; i++) {

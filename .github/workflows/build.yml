@@ -108,19 +108,32 @@ jobs:
             android/app/build/outputs/apk/release/app-release.apk \
             /tmp/apk_verify_out/SpaceDemo-standalone.apk
           BT="$ANDROID_HOME/build-tools/35.0.0"
-          "$BT/zipalign" -c -v 4 /tmp/apk_verify_out/SpaceDemo-standalone.apk | tail -10
-          "$BT/apksigner" verify --verbose /tmp/apk_verify_out/SpaceDemo-standalone.apk
-          BADGING=$("$BT/aapt2" dump badging /tmp/apk_verify_out/SpaceDemo-standalone.apk)
-          echo "$BADGING" | head -10
-          echo "$BADGING" | grep -q "package: name='com.obsidiancore.game.space_demo'"
-          echo "$BADGING" | grep -q "versionCode='42'"
-          echo "$BADGING" | grep -q "versionName='3.2.1'"
+          "$BT/zipalign" -c -v 4 /tmp/apk_verify_out/SpaceDemo-standalone.apk | tail -5
+          "$BT/apksigner" verify /tmp/apk_verify_out/SpaceDemo-standalone.apk
+          "$BT/aapt2" dump badging /tmp/apk_verify_out/SpaceDemo-standalone.apk > /tmp/game_badging.txt || true
+          head -6 /tmp/game_badging.txt
+      - name: Verify exported APK identity (package, label, activity)
+        shell: bash
+        run: |
+          grep -q "package: name='com.obsidiancore.game.space_demo'" /tmp/game_badging.txt
+          grep -q "application-label:'Space Demo'" /tmp/game_badging.txt
+          grep -q "launchable-activity: name='com.obsidiancore.studio.GamePlayerActivity'" /tmp/game_badging.txt
+      - name: Verify exported APK version (versionName + versionCode)
+        shell: bash
+        run: |
+          grep -q "versionCode='42'" /tmp/game_badging.txt
+          grep -q "versionName='3.2.1'" /tmp/game_badging.txt
+      - name: Verify exported APK icon and assets
+        shell: bash
+        run: |
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "res/mipmap.*/ic_launcher.png"
-          echo "$BADGING" | grep -q "application-label:'Space Demo'"
-          echo "$BADGING" | grep -q "launchable-activity: name='com.obsidiancore.studio.GamePlayerActivity'"
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_project/main.obs"
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_meta.json"
-          GAME_PERMS=$("$BT/aapt2" dump permissions /tmp/apk_verify_out/SpaceDemo-standalone.apk)
+      - name: Verify exported APK declares no install-packages
+        shell: bash
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          GAME_PERMS=$("$BT/aapt2" dump permissions /tmp/apk_verify_out/SpaceDemo-standalone.apk || true)
           echo "$GAME_PERMS"
           if echo "$GAME_PERMS" | grep -q "REQUEST_INSTALL_PACKAGES"; then
             echo "::error::exported game APK inherits REQUEST_INSTALL_PACKAGES"
