@@ -48,18 +48,32 @@ jobs:
         working-directory: android
         shell: bash
         run: |
-          if ! gradle --no-daemon --parallel assembleDebug > android-build.log 2>&1; then
+          if ! gradle --no-daemon --parallel assembleRelease > android-build.log 2>&1; then
             message=$(grep -E '(^|[ :])error:|undefined reference|undefined symbol|FAILURE:|^e:' android-build.log | tail -c 3000 | tr '\r\n' '  ' || true)
             echo "::error file=android/app/build.gradle::${message}"
             tail -100 android-build.log
             exit 1
           fi
           tail -20 android-build.log
+      - name: Verify release APK signing
+        working-directory: android
+        shell: bash
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/apksigner" verify --verbose --print-certs "$apk" | tee /tmp/apksigner.txt
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" /tmp/apksigner.txt
+          grep -q "CN=Obsidian Core Studio" /tmp/apksigner.txt
+          if grep -qi "CN=Android Debug" /tmp/apksigner.txt; then
+            echo "::error file=${apk}::APK is signed with the shared Android debug key"
+            exit 1
+          fi
+          "$BT/aapt2" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion)"
       - name: Verify native Obsidron engine is packaged
         working-directory: android
         shell: bash
         run: |
-          apk=app/build/outputs/apk/debug/app-debug.apk
+          apk=app/build/outputs/apk/release/app-release.apk
           ls -l "$apk"
           line=$(unzip -l "$apk" | grep -E "lib/arm64-v8a/libobsidian_native.so$" || true)
           if [ -z "${line}" ]; then
@@ -78,7 +92,7 @@ jobs:
             android/tests/VerifyApkBuilder.java
           java -cp "/tmp/apk_verify_classes:$ANDROID_HOME/platforms/android-35/android.jar" \
             com.obsidiancore.studio.VerifyApkBuilder \
-            android/app/build/outputs/apk/debug/app-debug.apk \
+            android/app/build/outputs/apk/release/app-release.apk \
             /tmp/apk_verify_out/SpaceDemo-standalone.apk
           BT="$ANDROID_HOME/build-tools/35.0.0"
           "$BT/zipalign" -c -v 4 /tmp/apk_verify_out/SpaceDemo-standalone.apk | tail -10
@@ -91,8 +105,8 @@ jobs:
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_project/main.obs"
           unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_meta.json"
       - name: Package APK
-        run: mkdir -p dist && cp android/app/build/outputs/apk/debug/app-debug.apk dist/ObsidianCore-Studio-debug.apk
+        run: mkdir -p dist && cp android/app/build/outputs/apk/release/app-release.apk dist/ObsidianCore-Studio-release.apk
       - uses: actions/upload-artifact@v4
         with:
           name: ObsidianCore-Studio-APK
-          path: dist/ObsidianCore-Studio-debug.apk
+          path: dist/ObsidianCore-Studio-release.apk

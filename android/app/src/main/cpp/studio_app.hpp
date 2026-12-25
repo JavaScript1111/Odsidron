@@ -136,6 +136,7 @@ public:
 
     // Scroll offsets
     float ribbonScrollX = 0;
+    float ribbonContentW = 0.0f;   // measured width of the current ribbon page
     float explorerScrollY = 0;
     float propsScrollY = 0;
     float outputScrollY = 0;

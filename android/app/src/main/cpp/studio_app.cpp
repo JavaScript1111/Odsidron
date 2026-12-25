@@ -518,7 +518,7 @@ void StudioApp::step(float dt) {
     // Live clip playback: every instance that owns a clip with animAutoPlay runs it
     // (editor preview, Play mode and exported games). Disabled while the animation
     // editor is open so the timeline scrub stays authoritative.
-    if (!showAnimator) {
+    if (!showAnimator && (runningLua || playerOnly)) {
         std::vector<std::string> played;
         std::function<void(SceneNode &)> walk = [&](SceneNode &node) {
             if (node.canAnimate() && node.animAutoPlay && !node.animPath.empty()) {
@@ -1666,6 +1666,7 @@ void StudioApp::buildTopRibbon() {
 
     float rx = 6.0f * density - ribbonScrollX;
     float ry = rRibbon.y + 3 * density;
+    const float ribbonStartX = rx;
     float rh = rRibbon.h - 6 * density;
     auto ribBtn = [&](const std::string &lbl, bool act, uint32_t customBg, std::function<void()> cb) {
         float bw = std::max(38.0f * density, font.measureWidth(lbl, fs) + 12.0f * density);
@@ -1747,7 +1748,6 @@ void StudioApp::buildTopRibbon() {
                 modal = ModalKind::COLOR;
             }
         });
-        ribBtn("Material", false, 0, [this]() { if (selectedNode()) modal = ModalKind::MATERIAL; });
         ribBtn("Texture", false, 0, [this]() {
             if (auto *n = selectedNode(); n && n->isMeshNode() && callbacks.openTexturePicker) {
                 callbacks.openTexturePicker(currentProjectName, n->id);
@@ -1833,6 +1833,12 @@ void StudioApp::buildTopRibbon() {
         }
         ribBtn("Settings & Fonts", false, 0, [this]() { modal = ModalKind::SETTINGS; });
     }
+
+    // Remember how wide this ribbon page is and keep the scroll inside it, so the
+    // strip can never be dragged past its content end.
+    ribbonContentW = std::max(0.0f, (rx - ribbonStartX) + ribbonScrollX);
+    float ribbonMaxScroll = std::max(0.0f, ribbonContentW - rRibbon.w + 8.0f * density);
+    ribbonScrollX = std::clamp(ribbonScrollX, 0.0f, ribbonMaxScroll);
 }
 
 void StudioApp::buildDocTabs() {
@@ -1913,7 +1919,8 @@ void StudioApp::buildRightDock() {
 
         // Reveal the current selection: expand every ancestor so a part picked in the
         // viewport shows up (highlighted) in the tree immediately.
-        if (!selectedId.empty() && selectedId != lastAutoScrollSelection) {
+        bool revealSelection = !selectedId.empty() && selectedId != lastAutoScrollSelection;
+        if (revealSelection) {
             lastAutoScrollSelection = selectedId;
             std::function<bool(SceneNode &)> expandPath = [&](SceneNode &node) -> bool {
                 if (node.id == selectedId) return true;
@@ -1938,7 +1945,9 @@ void StudioApp::buildRightDock() {
 
         float maxScroll = std::max(0.0f, rows.size() * rowH - listArea.h);
         explorerScrollY = std::clamp(explorerScrollY, 0.0f, maxScroll);
-        if (!selectedId.empty()) {
+        // Scroll to the revealed row exactly once per selection change: doing it every
+        // frame would snap the list back while the user is dragging it.
+        if (revealSelection) {
             for (size_t i = 0; i < rows.size(); ++i) {
                 if (rows[i].n->id != selectedId) continue;
                 float rowTop = (float)i * rowH;
@@ -2055,7 +2064,6 @@ void StudioApp::buildRightDock() {
                 syncWheelFromArgb(n->argbColor);
                 modal = ModalKind::COLOR;
             }});
-            props.push_back({"Material", n->material, [this]() { modal = ModalKind::MATERIAL; }});
             std::string texLbl = n->texturePath.empty() ? "None (Pick)" : n->texturePath;
             if (auto sl = texLbl.find_last_of('/'); sl != std::string::npos) texLbl = texLbl.substr(sl + 1);
             props.push_back({"Texture", texLbl, [this, n]() {
@@ -3120,22 +3128,6 @@ void StudioApp::buildModal() {
                    applyWheelColor(true);
                    modal = ModalKind::NONE;
                });
-    } else if (modal == ModalKind::MATERIAL) {
-        closeBtn("Material");
-        const char *mats[] = {"Plastic", "SmoothPlastic", "Slate", "Metal", "Wood", "Neon", "Glass", "Brick"};
-        float cw = (mw - pad * 3) * 0.5f;
-        for (int i = 0; i < 8; ++i) {
-            float x = box.x + pad + (i % 2) * (cw + pad);
-            float ry = y + (i / 2) * 28 * density;
-            std::string mname = mats[i];
-            addBtn({x, ry, cw, 24 * density}, mname, Col::btn(), Col::text(), fs, [this, mname]() {
-                if (auto *n = selectedNode()) {
-                    n->material = mname;
-                    scene.saveToFile(currentProjectDir + "/scene.json");
-                }
-                modal = ModalKind::NONE;
-            });
-        }
     } else if (modal == ModalKind::SHAPE) {
         closeBtn("Mesh Shape & Geometry");
         const char *sh[] = {"Box", "Wedge", "Sphere", "Cylinder", "Plane"};
@@ -3586,7 +3578,10 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
         if (touchMode == 13) { updateWheelVal(y0, false); lastX = x0; lastY = y0; return; }
         if (std::hypot(x0 - downX, y0 - downY) > 6.0f * density) moved = true;
         float dx = x0 - lastX, dy = y0 - lastY;
-        if (touchMode == 5) ribbonScrollX = std::max(0.0f, ribbonScrollX - dx);
+        if (touchMode == 5) {
+            float ribbonMaxScroll = std::max(0.0f, ribbonContentW - rRibbon.w + 8.0f * density);
+            ribbonScrollX = std::clamp(ribbonScrollX - dx, 0.0f, ribbonMaxScroll);
+        }
         else if (touchMode == 10) projectsScrollY = std::max(0.0f, projectsScrollY - dy);
         else if (touchMode == 6) explorerScrollY = std::max(0.0f, explorerScrollY - dy);
         else if (touchMode == 7) propsScrollY = std::max(0.0f, propsScrollY - dy);
