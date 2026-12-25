@@ -635,7 +635,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void confirmDeleteEngineProject(File project) {
         new AlertDialog.Builder(this)
-            .setMessage("Удалить проект "" + project.getName() + ""?")
+            .setMessage("Удалить проект \"" + project.getName() + "\"?")
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Удалить", (d, w) -> {
                 try {
