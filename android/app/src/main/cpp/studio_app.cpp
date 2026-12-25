@@ -626,9 +626,11 @@ void StudioApp::startSim() {
     std::string scriptErr;
     if (!validateScripts(scriptErr)) {
         appendOutput("Play cancelled - " + scriptErr, Col::red());
-        appendOutput("Fix that file, or use AI then Undo AI to go back one step.", Col::muted());
-        aiStatus = scriptErr;
-        modal = ModalKind::AI;
+        if (!playerOnly) {
+            appendOutput("Fix that file, or use AI then Undo AI to go back one step.", Col::muted());
+            aiStatus = scriptErr;
+            modal = ModalKind::AI;
+        }
         return;
     }
     if (!playerOnly && !currentProjectDir.empty()) {
