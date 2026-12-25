@@ -39,6 +39,14 @@ jobs:
             yes | "$SDKMANAGER" --licenses >/dev/null || true
             "$SDKMANAGER" 'ndk;27.2.12479018' 'cmake;3.22.1' 'platforms;android-35' 'build-tools;35.0.0'
           fi
+      - name: Verify AI example code compiles (host test)
+        shell: bash
+        run: |
+          gcc -O1 -std=gnu11 -DOBSIDIAN_LIBRARY_ONLY -DOBSIDIAN_EMBEDDED_RUNTIME \
+              -DOBSIDIAN_RUNTIME_PATH='"obsidronium_runtime.h"' -I src -c src/obsidian_core.c -o /tmp/obsidian_core.o
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src \
+              android/tests/test_ai_examples.cpp /tmp/obsidian_core.o -o /tmp/test_ai_examples -lm
+          /tmp/test_ai_examples
       - name: Verify AI chat JSON (host test)
         shell: bash
         run: |

@@ -72,7 +72,7 @@ class StudioApp {
 public:
     enum class RibbonTab { PROJECTS, HOME, CREATE, VIEW, SCRIPTS };
     enum class ToolMode { SELECT, MOVE, SCALE, ROTATE };
-    enum class ModalKind { NONE, INSERT, COLOR, MATERIAL, SHAPE, SETTINGS, TEXT_PROMPT, NEW_PROJECT, REPARENT, SKY, EXPORT, AI, AI_MODELS, GRAPHICS };
+    enum class ModalKind { NONE, INSERT, COLOR, MATERIAL, SHAPE, SETTINGS, TEXT_PROMPT, NEW_PROJECT, REPARENT, SKY, EXPORT, AI, AI_MODELS, GRAPHICS, SCRIPTS };
 
     float width = 1080.0f;
     float height = 2200.0f;
@@ -146,9 +146,10 @@ public:
         std::string text;
     };
     std::string aiKey;
-    std::string aiModel = "nvidia/nemotron-3.5-super-vl:free";
+    std::string aiModel = "deepseek/deepseek-chat-v3-0324:free";
     std::vector<AiMsg> aiChatLog;
     int aiChatScroll = 0;        // messages scrolled up from the newest
+    float scriptPickScroll = 0.0f;
     std::string aiPrompt;        // draft of the next message
     std::string aiStatus;
     std::vector<std::string> aiModels;
@@ -161,6 +162,7 @@ public:
     std::string aiChatProject;   // project the loaded log belongs to
     int aiAppliedActions = 0;
     bool aiRetryUsed = false;
+    std::string aiStreamText;   // partially received answer, shown live
     std::string aiActionSummary;   // one line per applied action, kept in the chat memory
 
     // APK export settings (Build APK dialog)
@@ -263,6 +265,7 @@ public:
     int restoreAiBackups(bool report);
     bool aiInjectRequire(const std::string &module);
     void onAiResult(bool ok, const std::string &content);
+    void onAiStream(const std::string &partial);
     void onAiModels(const std::string &list);
     void aiSend();
     void aiRequest(const std::string &extraSystem);

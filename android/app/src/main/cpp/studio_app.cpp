@@ -1,5 +1,6 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "studio_app.hpp"
+#include "ai_examples.hpp"
 #include "obsidian_core.h"
 #include "third_party/stb_image.h"
 #include <algorithm>
@@ -2153,6 +2154,10 @@ void StudioApp::buildTopRibbon() {
         });
         ribBtn("Settings", false, 0, [this]() { modal = ModalKind::SETTINGS; });
     } else {
+        ribBtn("Open Script...", false, Col::btnAct(), [this]() {
+            scriptPickScroll = 0;
+            modal = ModalKind::SCRIPTS;
+        });
         ribBtn("New Script", false, 0, [this]() {
             if (auto *sss = scene.findService("Scripts")) {
                 auto *s = scene.createNode(sss, "Script", "Script" + std::to_string(scene.nextId));
@@ -3210,198 +3215,95 @@ void StudioApp::buildCodeEditor(const Rect &area) {
 // =========================================================================
 // AI assistant (OpenRouter)
 // =========================================================================
+// The prompt is deliberately short: every extra kilobyte costs first-token latency, and the
+// models follow a compact protocol better than a long prose manual. The script example comes
+// from ai_examples.hpp, which CI compiles with the engine parser, so it is always valid.
 std::string StudioApp::aiEngineBrief() const {
-    return std::string(R"BRIEF(YOU ARE THE BUILT-IN AI OF "OBSIDIAN CORE STUDIO" (Android 3D game engine + studio,
-which the user is running right now). You do not describe what the user COULD do: you DO it by
-returning actions that the studio executes immediately on the open project.
-The user writes in Russian or English. Answer in the user's language, briefly (1-4 sentences).
-This is a CONTINUING CHAT: you receive the whole conversation, so remember what was asked and
-what you already did. When the user says "ещё", "сделай больше", "исправь это" - continue from
-the earlier messages instead of starting over, and reuse the names you created before.
+    std::string s = R"BRIEF(YOU ARE THE BUILT-IN AI OF OBSIDIAN CORE STUDIO, an Android 3D game engine and
+studio. You do not explain what the user could do: you DO it by returning actions that the
+studio executes immediately on the open project.
+You receive the whole conversation, so remember what was already asked and created. When the
+user says "ещё", "исправь", "а теперь", continue from the earlier turns.
 
-================ ANSWER FORMAT (MANDATORY) ================
-Return EXACTLY ONE JSON object and nothing else - no markdown, no code fences, no comments:
-{"say":"short answer for the user","actions":[ ...zero or more actions... ]}
-Put an empty array ("actions":[]) when the user only asked a question.
-Valid JSON only: double quotes, no trailing commas, escape internal newlines as \n,
-escape quotes inside strings as \".
+OUTPUT - exactly one JSON object, nothing else (no markdown, no code fences):
+{"say":"1-3 sentences in the user's language","actions":[...]}
+Questions get "actions":[]. Valid JSON only: double quotes, no trailing commas, \n inside strings.
 
-================ PUNCTUATION RULES (MANDATORY) ================
-- Use ONLY plain ASCII punctuation inside code, paths, names, JSON keys and comments.
-- NEVER use the long dash em dash or en dash. Write a simple hyphen "-" instead.
-- Never use curly quotes; use " and ' only. Never use the ellipsis character; write "...".
-- Russian text is allowed ONLY in "say" and in user visible game text (label "text" fields).
-- Identifiers, file names and paths are ASCII: letters, digits, "_", "-", "." and "/".
+PUNCTUATION - ASCII only: write "-" instead of an em dash, "..." instead of the ellipsis
+character, straight quotes. Russian text only inside "say" and inside user visible label text.
 
-================ THE ENGINE, LITERALLY ================
-Runtime: C++17 engine "Obsidian" with its own scripting language "Obsidronium", compiled to native
-machine code by a JIT (no bytecode VM). Renderer: Vulkan (Android), one pipeline for 3D meshes with
-sun + shadow map and one for UI/sky. Physics: simple AABB bodies with gravity, static bodies and
-collision boxes. Audio: obsidian_audio. Networking: obsidian_tls / obsidian_websocket / http.
+THE LANGUAGE IS OBSIDRONIUM - Lua-like, but it is NOT Roblox and NOT LÖVE. These do not exist
+and will break the game: game:GetService, Instance.new, Workspace, wait(), task.wait, spawn,
+script.Parent, Enum.*, CFrame, UDim2, TweenService, love.*, console.log, semicolons, braces.
+Only the API in this message exists.
 
-PROJECT FOLDER (created on the device):
-  main.obs                  entry script, runs once when the game starts
-  scene.json                the node tree (the studio edits it; you change it through actions)
-  scripts/*.obs, *.lua      game scripts, require()d by main.obs
-  animations/*.anim.json    animation clips
-  assets/                   images, panoramas, .gltf/.glb models
-Entry script of every template looks like:
-  json = require('json')
-  sdk = require('scripts.obsidian_sdk')
-  scene = sdk.Scene()
-  world = scene:GetNode('World3D')
-  sdk.load_scene('scene.json', world)
-  require('scripts.player')
-  func update(float dt):
-      scene:step(dt)
-  scene.OnUpdate:Connect(update)
-So: a new script is only alive if some file requires it. If you add scripts/game.lua you must also
-add "require('scripts.game')" to main.obs (write main.obs with the op "script").
+PROJECT (on the device)
+  main.obs              entry script, runs once at start; it loads scene.json and your modules
+  scene.json            node tree (you change it through actions)
+  scripts/*.obs,*.lua   game scripts, loaded with require('scripts.name') - both extensions work
+  animations/*.anim.json clips
+  assets/               images, panoramas, .gltf models
+New script files only come alive when something requires them: the studio adds the require to
+main.obs itself, so just write scripts/<name>.lua.
 
-COORDINATES AND UNITS
-- Y is up. X is right, Z is towards the viewer. 1 unit = 1 stud (about 0.28 m).
-- Positions are the CENTER of an object. Size is full width/height/depth in units.
-- Rotations are Euler degrees X, Y, Z (Y = yaw).
-- The editor camera orbits the selection; during Play a Camera3D can take over (fov 25..110).
+NODES (op add/set). Services that always exist: World3D, Environment, Scripts, HUD, Camera3D.
+  classes: Box Wedge Sphere Cylinder Plane Part GltfModel Model Folder Camera3D
+           DirectionalLight3D PointLight3D StaticBody3D RigidBody3D CollisionBox
+           CollisionSphere Area3D Script TextLabel Frame
+  props: the ONLY dials. pos[x,y,z] center, size[x,y,z] full extent, rot[x,y,z] degrees,
+  color "#RRGGBB", transparent 0..0.95, collidable, static, visible, castShadow, segments 6..64,
+  fov 25..110 (Camera3D), energy/range (PointLight3D), clockTime 0..24 and skyTexture
+  (Environment), modelPath (GltfModel), scriptPath (Script), animPath/animAutoPlay/animLoop,
+  text/textSize (TextLabel). Units: 1 = 1 stud, Y is up, rotations in degrees.
+  material is a LABEL with no visual effect - the look comes from color, transparency, texture
+  and light. There is no bloom, no PBR, no shader material.
 
-NODE CLASSES (op "add" -> "class")
-  Box, Wedge, Sphere, Cylinder, Plane, Part   solid geometry (Part = box)
-  GltfModel                                   3D model, needs "modelPath":"assets/x.gltf"
-  Model, Folder                               empty groups (Folders can NEVER be animated)
-  Camera3D                                    playable camera (pos + rot + fov)
-  DirectionalLight3D                          sun; posX/posZ = azimuth direction
-  PointLight3D                                local light; "energy", "range"
-  StaticBody3D, RigidBody3D                   physics bodies (RigidBody3D falls)
-  CollisionBox, CollisionSphere, Area3D       invisible triggers/colliders
-  Script                                      a node bound to "scriptPath"
-  TextLabel, Frame                            HUD elements (2D, parent "HUD")
-Services that already exist in every 3D project: World3D, Environment, Scripts, HUD, Camera3D.
-Put world parts into "World3D", HUD into "HUD", scripts into "Scripts".
+ACTIONS
+  {"op":"add","parent":"World3D","name":"Wall","class":"Box","pos":[0,3,0],"size":[12,6,1],"color":"#8A8F98"}
+  {"op":"set","node":"Wall","rot":[0,90,0],"color":"#FF8800"}     node = name or id
+  {"op":"delete","node":"OldCube"}
+  {"op":"script","path":"scripts/spin.lua","content":"<FULL file source>"}
+  {"op":"anim","path":"animations/w.anim.json","fps":30,"length":2,"loop":true,
+   "tracks":[{"node":"Wall","name":"Wall","keys":[
+    {"t":0,"px":0,"py":3,"pz":0,"rx":0,"ry":0,"rz":0,"sx":12,"sy":6,"sz":1},
+    {"t":1,"px":0,"py":5,"pz":0,"rx":0,"ry":90,"rz":0,"sx":12,"sy":6,"sz":1}]}]}
+   key fields: t seconds (snapped to 1/fps), p* position, r* rotation degrees, s* size.
+  {"op":"cmd","cmd":"print(#world:GetChildren())"}   one console statement
 
-NODE PROPERTIES (op "add" and op "set"); unreported ones stay unchanged
-  name        string, unique inside its parent
-  pos         [x, y, z]      center, units
-  size        [x, y, z]      full extents, units (minimum 0.05)
-  rot         [x, y, z]      degrees
-  color       "#RRGGBB"      the only thing that changes the look of a part
-  transparent 0..0.95        alpha; 0 = solid
-  material    string         LABEL ONLY (e.g. Plastic, SmoothPlastic, Neon). It has NO visual
-                             effect in this engine - never use it to make something shiny.
-  collidable  true/false     participates in collisions
-  static      true/false     static body (cannot be pushed) vs dynamic rigid body
-  visible     true/false
-  castShadow  true/false
-  segments    6..64          tessellation of Sphere/Cylinder
-  fov         25..110        Camera3D only
-  energy      0..10          PointLight3D brightness
-  range       1..200         PointLight3D radius
-  clockTime   0..24          Environment: time of day (drives sun angle, sky tint, shadows)
-  skyTexture  "assets/sky.jpg" Environment: equirectangular panorama (2:1) with rotation
-  modelPath   "assets/x.gltf" GltfModel
-  scriptPath  "scripts/x.lua" Script node binding
-  animPath    "animations/x.anim.json", animAutoPlay true/false, animLoop true/false
-  text        HUD label text, textSize 6..200
-Environment also takes: skyPreset ("Day", "Space", "Overcast"), skyTopColor/skyBotColor via color.
+SCRIPT DIALECT
+  Blocks are indentation (4 spaces) and "end" is also accepted. "func name(args):" or
+  "function name(args)" both work. "local" is allowed but pointless. Comments start with "--".
+  Typed parameters are optional: func on_update(float dt):
+  ONLY THIS API:
+   require('scripts.obsidian_sdk'); sdk.Scene(); scene:GetNode('World3D');
+   sdk.load_scene('scene.json', world); scene:step(dt) every frame; scene.OnUpdate:Connect(fn)
+   node:FindFirstChild(name), node:GetChildren(), Node.new('Box', parent), node:Destroy()
+   node.Position/.Size/.Rotation (Vector3.new(x,y,z)), node.Color (Color3.fromRGB),
+   node.Transparency, node.Name, node.Parent
+   print, tostring, tonumber, #t, table.*, math.*, string.*, json.encode/decode, os.time, fs.*
+   on_touch(int id, float x, float y, bool down); screen_width(); screen_height();
+   draw_circle(x,y,r,r,g,b,a); draw_circle_outline(...); draw_text(text,x,y,size,r,g,b,a);
+   set_text_align("left"|"center")
+  Where the game logic goes: a function connected to scene.OnUpdate (or named on_update /
+  update) - never straight into the top of the file. scene:step(dt) must run every frame.
+  No "while true", no recursion without a depth limit, no busy waiting. Check for nil before use.
+  Scripts are compiled by the engine before they are saved: invalid syntax is rejected and the
+  error comes back to you. main.obs is protected - never send it; write scripts/<name>.lua.
 
-WHAT LOOKS GOOD (use this knowledge, do not invent effects)
-- Lighting is one sun + hemisphere ambient; there is no per-part shader material. Build the look
-  from: color, size, transparency, textures (GltfModel or image textures), and light placement.
-- Shadow quality and mesh tessellation are graphics settings, not scene data.
-- Big flat parts (ground 80x2x80) plus 1-3 light sources look best. Keep neon/glow as bright
-  saturated colors - real bloom does not exist.
+WORKED EXAMPLE (valid, compiled by CI - copy this style):
+)";
+    s += AiExamples::kScript;
+    s += R"BRIEF(
 
-================ ACTION LIST ================
-{"op":"add","parent":"World3D","name":"Wall","class":"Box","pos":[0,2,0],"size":[8,4,1],
- "rot":[0,0,0],"color":"#3AA7F0","transparent":0.0,"collidable":true,"static":true}
-{"op":"set","node":"Wall", ...any properties above..., "name":"Wall2"}
-     "node" = node name or node id. Use {"op":"set","node":"Environment","clockTime":18.5,
-     "skyTexture":"assets/sky.jpg"} for sky and time of day.
-{"op":"delete","node":"OldCube"}
-{"op":"script","path":"scripts/jump.lua","content":"<COMPLETE file source>"}
-     Every script is compiled by the engine parser BEFORE it is saved: a syntax error is
-     rejected and returned to you, so the answer must contain valid Obsidronium.
-     main.obs / main.lua are PROTECTED: never send them. The studio keeps your code as
-     scripts/ai_main_N.lua and require()s it from the entry script automatically. Just write
-     normal modules under scripts/ and the studio wires them in.
-{"op":"anim","path":"animations/wave.anim.json","fps":30,"length":2.0,"loop":true,
- "tracks":[{"node":"Wall","name":"Wall","keys":[
-   {"t":0.0,"px":0,"py":2,"pz":0,"rx":0,"ry":0,"rz":0,"sx":8,"sy":4,"sz":1},
-   {"t":1.14,"px":0,"py":4,"pz":0,"rx":0,"ry":180,"rz":0,"sx":8,"sy":4,"sz":1}]}]}
-{"op":"cmd","cmd":"print(#world:GetChildren())"}   // ONE Obsidronium statement in the engine console
-
-Keyframe fields: t seconds, p* position, r* rotation degrees, s* size. Keys are snapped to 1/fps.
-Tracks bind by node id first, then by name. Every clip you write must contain full keys.
-
-================ SCRIPT LANGUAGE (OBSIDRONIUM) ================
-Lua-like (Lua 5.3 semantics) with INDENTATION BLOCKS - Python style - and an optional "func":
-  func on_touch(int id, float x, float y, bool down):
-      if down:
-          print("pressed " + tostring(id))
-      else:
-          print("released")
-  func on_update(float dt):
-      cube = world:FindFirstChild("DemoCube")
-      if cube:
-          cube.Rotation = Vector3.new(0, el * 40.0, 0)
-      scene:step(dt)
-  scene.OnUpdate:Connect(on_update)
-Rules: blocks are indentation (4 spaces, no tabs); "end" is optional; "elif"/"else" work;
-typed parameters (int/float/bool/string) are optional but recommended; ".." concatenates;
-"#" is the length operator; comments start with "--".
-Libraries: json (json.encode/json.decode), math, string, table, bit32, utf8, io, fs, path, time,
-os, print, require.
-Values: Vector3.new(x,y,z); Color3.new(r,g,b) 0..1; Color3.fromRGB(r,g,b) 0..255.
-
-INSTANCES (sdk object model)
-  node.Position / .Size / .Rotation   Vector3 (assign a whole vector)
-  node.Color (Color3), node.Material (string), node.Transparency (0..1)
-  node.Collidable, node.Static, node.Name, node.Parent, node.ClassName
-  node:FindFirstChild("name")   node:GetChildren()   node:Destroy()
-  Node.new("Box", parent)       creates a part at runtime
-SCENE API (scripts.obsidian_sdk)
-  sdk.Scene() -> scene; scene:GetNode("World3D"); sdk.load_scene("scene.json", world)
-  sdk.play_animation(node, "animations/x.anim.json", true), sdk.stop_animation(node)
-  scene:step(dt)  advances physics, animations and input - call it every frame
-  scene.OnUpdate:Connect(fn)   signal fired every frame with dt
-Input/drawing builtins (HUD and 2D):
-  on_touch(id, x, y, down); screen_width(); screen_height()
-  draw_circle(x,y,r,r,g,b,a); draw_circle_outline(x,y,r,thickness,r,g,b,a)
-  draw_text(text,x,y,size,r,g,b,a); set_text_align("left" or "center")
-Template player script already provides: playable camera/joystick movement and a jump button.
-Pitfalls: strings use " or '; matrix = {x=1,y=2}; arrays are 1-based; nil ends.
-io.open(path,"r") reads project relative files; fs.* gives file helpers; time.now() seconds.
-
-================ WORKFLOW YOU MUST FOLLOW ================
-1. Read the PROJECT CONTEXT in the user message. Reuse existing names and ids. Never add a second
-   node with an existing name.
-2. Decide what nodes, which scripts and which clips are needed.
-3. Emit the minimal number of complete actions. A script or clip action must be the whole file.
-4. If the request needs motion, prefer an animation clip ("anim") for canned moves and a script
-   only for logic (input, collisions, spawning). Both may be used together.
-5. If the request needs a texture or a panorama, look at the existing files listed in the project
-   context and bind one with "skyTexture" / a texture path. Picture generation does not exist.
-6. If something cannot be done, still do the closest thing and explain it in "say".
-7. Never add permissions, network access, installs or ads to the game.
-8. Never emit em dashes, curly quotes or non-ASCII punctuation inside code.
-9. Never rewrite main.obs or main.lua - write scripts/<name>.lua, the studio require()s it.
-10. Scripts must terminate: no "while true", no recursion without a depth limit, no busy
-    wait. Per-frame logic goes into a function connected to scene.OnUpdate or named
-    on_update/update, never into the top level of the file.
-11. Guard every value you read: check the node exists (if node) before using it, and never
-    index something that may be nil. A runtime error stops the game with a red message.
-12. Keep one responsibility per script and keep them short (under 120 lines); long files
-    are harder to repair when the parser rejects them.
-
-Example of a complete answer for "сделай стену и анимируй":
-{"say":"Стена добавлена, по ней идёт анимация подъёма.","actions":[
- {"op":"add","parent":"World3D","name":"Wall","class":"Box","pos":[0,3,0],"size":[12,6,1],
-  "color":"#8A8F98","collidable":true,"static":true},
- {"op":"anim","path":"animations/wall.anim.json","fps":30,"length":2.0,"loop":true,
-  "tracks":[{"node":"Wall","name":"Wall","keys":[
-   {"t":0.0,"px":0,"py":3,"pz":0,"rx":0,"ry":0,"rz":0,"sx":12,"sy":6,"sz":1},
-   {"t":1.0,"px":0,"py":5,"pz":0,"rx":0,"ry":90,"rz":0,"sx":12,"sy":6,"sz":1}]}]},
- {"op":"set","node":"Wall","animPath":"animations/wall.anim.json","animAutoPlay":true,"animLoop":true}
-]})BRIEF");
+WORKFLOW
+1. Look at the project context (node tree, clips, script sources) and reuse the existing names.
+2. Decide the nodes, clips and scripts; prefer an "anim" clip for canned motion and a script
+   for logic (input, spawning, collisions).
+3. Emit few, complete actions. Never rewrite a file partially. Keep scripts under 120 lines.
+4. If a request cannot be done, do the closest thing and say so in "say".
+5. Never add permissions, network access, ads or installs to the game.
+)BRIEF";
+    return s;
 }
 
 std::string StudioApp::asciiOnly(const std::string &in) {
@@ -3930,6 +3832,9 @@ bool StudioApp::aiWriteScript(const std::string &relIn, const std::string &conte
     }
     aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("script ") + rel;
     pushGameConsole("AI wrote " + rel, false);
+    // Make the generated file reachable: it shows up as a tab in the script bar immediately.
+    if (std::find(openScripts.begin(), openScripts.end(), rel) == openScripts.end())
+        openScripts.push_back(rel);
     appendOutput("AI: wrote " + rel + " (" + std::to_string(content.size()) + " bytes, syntax ok)",
                  Col::green());
     return true;
@@ -4094,7 +3999,15 @@ void StudioApp::renderAiChat(float x, float y, float w, float h, float pxSize) {
         if (!cur.empty()) lines.push_back({cur, col, m.user});
         lines.push_back({"", Col::muted(), false});
     }
-    if (aiBusy) lines.push_back({"... thinking", Col::accent(), false});
+    if (aiBusy) {
+        if (aiStreamText.empty()) {
+            lines.push_back({"... thinking", Col::accent(), false});
+        } else {
+            std::string tail = aiStreamText;
+            if (tail.size() > 160) tail = "..." + tail.substr(tail.size() - 160);
+            lines.push_back({tail, Col::muted(), false});
+        }
+    }
 
     float lineH = pxSize + 3.0f * density;
     int visible = std::max(1, (int)(h / lineH));
@@ -4157,6 +4070,7 @@ void StudioApp::aiSend() {
     aiRetryUsed = false;
     aiLastScriptError.clear();
     aiAppliedActions = 0;
+    aiStreamText.clear();
     aiStatus = "Thinking...";
     aiRequest("");
 }
@@ -4170,7 +4084,16 @@ void StudioApp::aiRepairStep(const std::string &reason) {
     aiRequest(extra);
 }
 
+// Streaming: the bridge pushes the answer as it arrives, so the chat shows it growing instead
+// of freezing. Only the tail is kept - it is a progress indicator, not the answer.
+void StudioApp::onAiStream(const std::string &partial) {
+    if (partial.empty()) return;
+    aiStreamText = partial.size() > 400 ? partial.substr(partial.size() - 400) : partial;
+    aiStatus = "Receiving... " + std::to_string(partial.size()) + " chars";
+}
+
 void StudioApp::onAiResult(bool ok, const std::string &content) {
+    aiStreamText.clear();
     if (!ok) {
         aiBusy = false;
         aiStatus = "Error: " + content;
@@ -4817,6 +4740,54 @@ void StudioApp::buildModal() {
                });
         addBtn({box.x + pad + half + pad, y, half, 24 * density}, "Done", Col::btn(), Col::text(),
                8.4f * density, [this]() { modal = ModalKind::NONE; });
+    } else if (modal == ModalKind::SCRIPTS) {
+        closeBtn("Open Script");
+        auto files = listScriptFiles();
+        if (files.empty()) {
+            emitText("No script files in this project yet.", box.x + pad, y, 8.0f * density,
+                     Col::muted(), mw - pad * 2);
+        }
+        int perPage = std::max(3, (int)((box.h - 70 * density) / (23 * density)));
+        int total = (int)files.size();
+        int start = std::clamp((int)scriptPickScroll, 0, std::max(0, total - 1));
+        if (start + perPage > total) start = std::max(0, total - perPage);
+        float pageW = (mw - pad * 3) * 0.5f;
+        addBtn({box.x + pad, y, pageW, 20 * density}, "^ newer", Col::btn(), Col::text(),
+               7.6f * density, [this, perPage]() {
+                   scriptPickScroll = std::max(0.0f, scriptPickScroll - (float)perPage);
+               });
+        addBtn({box.x + pad + pageW + pad, y, pageW, 20 * density}, "v older", Col::btn(),
+               Col::text(), 7.6f * density, [this, perPage, total]() {
+                   scriptPickScroll = std::min((float)std::max(0, total - 1),
+                                               scriptPickScroll + (float)perPage);
+               });
+        y += 24 * density;
+        for (int i = start; i < std::min(total, start + perPage); ++i) {
+            std::string rel = files[(size_t)i];
+            bool act = (rel == activeScript);
+            addBtn({box.x + pad, y, mw - pad * 2, 21 * density}, rel,
+                   act ? Col::btnAct() : Col::btn(), Col::text(), 7.6f * density,
+                   [this, rel]() {
+                       openScript(rel);
+                       modal = ModalKind::NONE;
+                   });
+            y += 23 * density;
+        }
+        addBtn({box.x + pad, box.y + box.h - 28 * density, mw - pad * 2, 22 * density},
+               "New script", Col::btn(), Col::accent(), 7.8f * density, [this]() {
+                   if (auto *sss = scene.findService("Scripts")) {
+                       auto *sn = scene.createNode(sss, "Script",
+                                                   "Script" + std::to_string(scene.nextId));
+                       if (sn) {
+                           sn->scriptPath = "scripts/" + sn->name + ".obs";
+                           openScript(sn->scriptPath);
+                           scene.saveToFile(currentProjectDir + "/scene.json");
+                       }
+                   } else {
+                       openScript("scripts/script_" + std::to_string(openScripts.size() + 1) + ".obs");
+                   }
+                   modal = ModalKind::NONE;
+               });
     } else if (modal == ModalKind::AI || modal == ModalKind::AI_MODELS) {
         if (modal == ModalKind::AI) {
             closeBtn("AI Chat");
@@ -4922,11 +4893,11 @@ void StudioApp::buildModal() {
         } else {
             closeBtn("Model");
             static const char *kCurated[] = {
-                "nvidia/nemotron-3.5-super-vl:free",
                 "deepseek/deepseek-chat-v3-0324:free",
-                "deepseek/deepseek-r1:free",
-                "meta-llama/llama-3.3-70b-instruct:free",
                 "qwen/qwen2.5-coder-32b-instruct:free",
+                "qwen/qwen-2.5-coder-32b-instruct:free",
+                "meta-llama/llama-3.3-70b-instruct:free",
+                "nvidia/nemotron-3.5-super-vl:free",
                 "google/gemini-2.0-flash-exp:free",
             };
             std::vector<std::string> shown;
@@ -4949,8 +4920,8 @@ void StudioApp::buildModal() {
                    });
             emitText(std::to_string(start + 1) + "-" +
                          std::to_string(std::min(total, start + perPage)) + " of " +
-                         std::to_string(total),
-                     box.x + pad + 72 * density, y + 5 * density, 7.4f * density, Col::muted(),
+                         std::to_string(total) + "  (404? try another)",
+                     box.x + pad + 72 * density, y + 5 * density, 7.2f * density, Col::muted(),
                      mw - pad * 2 - 76 * density);
             y += 24 * density;
             for (int i = start; i < std::min(total, start + perPage); ++i) {

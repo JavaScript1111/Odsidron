@@ -361,24 +361,89 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     @SuppressWarnings("unused")
     public void nativeCbAiChat(String key, String model, String messagesJson) {
         new Thread(() -> {
+            HttpURLConnection conn = null;
             try {
                 if (key == null || key.trim().isEmpty()) throw new IllegalStateException("OpenRouter key is empty");
                 JSONObject body = new JSONObject();
                 body.put("model", model == null || model.trim().isEmpty()
-                        ? "nvidia/nemotron-3.5-super-vl:free" : model.trim());
+                        ? "deepseek/deepseek-chat-v3-0324:free" : model.trim());
                 body.put("messages", new JSONArray(messagesJson));
                 body.put("temperature", 0.3);
-                String raw = openRouter("https://openrouter.ai/api/v1/chat/completions", "POST",
-                                        body.toString(), key.trim());
-                JSONObject json = new JSONObject(raw);
-                String content = json.getJSONArray("choices").getJSONObject(0)
-                                     .getJSONObject("message").optString("content", "");
-                if (content.isEmpty()) throw new IllegalStateException("Empty answer from the model");
-                nativeStudioAiResult(true, content);
+                body.put("max_tokens", 2600);
+                body.put("stream", true);
+                // Let OpenRouter pick the fastest provider for this model.
+                body.put("provider", new JSONObject().put("sort", "throughput"));
+
+                conn = (HttpURLConnection) new URL("https://openrouter.ai/api/v1/chat/completions").openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(180000);
+                conn.setRequestProperty("Authorization", "Bearer " + key.trim());
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Accept", "text/event-stream");
+                conn.setRequestProperty("HTTP-Referer", "https://github.com/JavaScript1111/Odsidron");
+                conn.setRequestProperty("X-Title", "Obsidian Core Studio");
+                conn.setDoOutput(true);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                int code = conn.getResponseCode();
+                if (code >= 400) {
+                    throw new IllegalStateException("HTTP " + code + ": " + readAll(conn.getErrorStream()));
+                }
+                // Server-sent events: every "data:" line carries a content delta, so the chat can
+                // show progress instead of freezing until the whole answer is finished.
+                StringBuilder full = new StringBuilder();
+                long lastPush = 0;
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (!line.startsWith("data:")) continue;
+                        String data = line.substring(5).trim();
+                        if (data.isEmpty() || data.equals("[DONE]")) {
+                            if (data.equals("[DONE]")) break;
+                            continue;
+                        }
+                        JSONObject chunk;
+                        try {
+                            chunk = new JSONObject(data);
+                        } catch (Exception ignored) {
+                            continue;
+                        }
+                        JSONArray choices = chunk.optJSONArray("choices");
+                        if (choices == null || choices.length() == 0) continue;
+                        JSONObject delta = choices.getJSONObject(0).optJSONObject("delta");
+                        if (delta == null) continue;
+                        String piece = delta.optString("content", "");
+                        if (piece.isEmpty()) continue;
+                        full.append(piece);
+                        long now = System.currentTimeMillis();
+                        if (now - lastPush > 150) {
+                            lastPush = now;
+                            nativeStudioAiStream(full.toString());
+                        }
+                    }
+                }
+                if (full.length() == 0) throw new IllegalStateException("The model returned an empty answer");
+                nativeStudioAiResult(true, full.toString());
             } catch (Exception e) {
                 nativeStudioAiResult(false, describeAiError(e));
+            } finally {
+                if (conn != null) conn.disconnect();
             }
         }, "ObsidianAi").start();
+    }
+
+    private static String readAll(InputStream is) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        if (is != null) {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            }
+        }
+        return sb.toString().trim();
     }
 
     @SuppressWarnings("unused")
@@ -413,6 +478,7 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
         }
         if (msg.contains("402")) return "OpenRouter: not enough credits on this key.";
         if (msg.contains("429")) return "OpenRouter: rate limited, try again in a moment.";
+        if (msg.contains("404")) return "Model or provider not found (404). Pick another model with the chip above the chat.";
         if (msg.length() > 400) msg = msg.substring(0, 400) + "...";
         return msg;
     }
@@ -931,6 +997,7 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     private static native void nativeStudioSetAppIcon(String absPath);
     private static native void nativeStudioAiResult(boolean ok, String content);
     private static native void nativeStudioAiModels(String list);
+    private static native void nativeStudioAiStream(String partial);
     private static native void nativeStudioGameResult(boolean ok, String message);
     private static native void nativeStudioApplyModel(String nodeId, String relPath);
     private static native void nativeStudioApkResult(boolean ok, String msg);
