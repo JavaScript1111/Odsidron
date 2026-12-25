@@ -336,7 +336,9 @@ void StudioApp::animAutoKeyFor(SceneNode &n) {
     AnimTrack &tr = activeAnim.ensureTrack(n);
     tr.upsert(AnimTrack::capture(n, t));
     animTrackIdx = std::max(0, activeAnim.trackIndex(n.id));
-    animSaveActive();
+    // Dragging fires this on every touch move; the file is flushed from step() instead of
+    // hitting the disk dozens of times per second.
+    animAutoKeyDirty = true;
 }
 
 GltfModelAsset *StudioApp::getOrLoadGltf(const std::string &relPath) {
@@ -406,6 +408,10 @@ void StudioApp::syncOrientation() {
 void StudioApp::openProject(const std::string &projName, bool is3D) {
     stopSim();
     saveActiveScript();
+    if (animAutoKeyDirty) {
+        animAutoKeyDirty = false;
+        animSaveActive();
+    }
     // Export sheet defaults follow the project that is open.
     exportSettings = ExportSettings{};
     exportSettingsInit = false;
@@ -633,6 +639,12 @@ void StudioApp::execCommand(const std::string &cmd) {
 
 void StudioApp::step(float dt) {
     gltfLiveAnimTime += dt;
+    animAutoKeySaveTimer += dt;
+    if (animAutoKeyDirty && animAutoKeySaveTimer > 0.3f) {
+        animAutoKeyDirty = false;
+        animAutoKeySaveTimer = 0.0f;
+        animSaveActive();
+    }
     if (runningLua && g_obsidianProj) {
         obsidian_project_set_viewport(g_obsidianProj, (int)std::max(64.0f, rViewport.w), (int)std::max(64.0f, rViewport.h));
         char *raw = obsidian_project_step(g_obsidianProj, dt);
@@ -2501,6 +2513,7 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
     }
     addBtn({area.x + area.w - 40 * density, by, 36 * density, bh}, "Close", Col::btn(), Col::muted(), fs, [this]() {
         animPlaying = false;
+        animAutoKeyDirty = false;
         animSaveActive();
         showAnimator = false;
     });

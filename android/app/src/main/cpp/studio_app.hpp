@@ -142,6 +142,8 @@ public:
     int animBoneNodeIdx = 0;
     int animTrackIdx = 0;           // selected track inside activeAnim
     bool animAutoKey = true;        // moving a part at the playhead writes a key there
+    bool animAutoKeyDirty = false;  // keys changed, clip file not flushed yet
+    float animAutoKeySaveTimer = 0.0f;
     float gltfLiveAnimTime = 0.0f;
     std::unordered_map<std::string, GltfModelAsset> gltfCache;
     std::unordered_map<std::string, AnimDoc> animDocCache;   // live playback cache (per clip file)
