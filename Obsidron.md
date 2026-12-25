@@ -450,3 +450,43 @@ void  obsidian_free(void *memory);
 3. **Remember 1-based indexing** on tables (`for i = 1, #list:`), `~= ` for inequality, and `..` for string concatenation (`tostring(val)` when joining numbers).
 4. **3D Studio physics**: When writing custom 3D controllers (`scripts/player.obs`), update `player.Position`, `player.Rotation`, and `cam.Position`/`cam.Rotation` inside `scene.OnUpdate:Connect(on_update)`. The Studio runtime calls `sdk.sync()` automatically after `update(dt)`.
 5. **Never mix `then`/`do` with `:`** on the same block header.
+
+---
+
+## 16. Animation Clips (`animations/*.anim.json`)
+
+The Studio animation editor stores clips as JSON in `animations/`. A clip owns one
+track per animated instance; containers (folders, models, services) are never
+tracks, they can only *own* a clip that plays on their parts.
+
+```json
+{
+  "name": "wave",
+  "loop": true,
+  "length": 2.5,
+  "tracks": [
+    {
+      "node": "n14",
+      "name": "Torso",
+      "keys": [
+        {"t":0.0,"px":0,"py":2,"pz":0,"rx":0,"ry":0,"rz":0,"sx":2,"sy":2,"sz":2},
+        {"t":1.0,"px":0,"py":3,"pz":0,"rx":0,"ry":45,"rz":0,"sx":2,"sy":2,"sz":2}
+      ]
+    }
+  ]
+}
+```
+
+- `node` is the scene id (preferred lookup); `name` is the fallback used when a
+  project is re-imported.
+- Keys hold position (`p*`), rotation in degrees (`r*`) and size (`s*`); values
+  are linearly interpolated between keys, `t` is seconds from clip start.
+- Legacy single-track clips (`{"name","loop","keyframes":[...]}`) still load and
+  animate the instance that owns the clip.
+- Playback: an instance with `animPath` + `animAutoPlay: true` in `scene.json`
+  plays its clip every frame (editor, Play mode and exported games); the clip's
+  tracks drive the parts they name, exactly like a Roblox `AnimationTrack`.
+
+Studio workflow: select a part → ribbon **Anim** → **+ Part** (adds the track) →
+scrub the timeline → move/rotate/scale with the gizmo → **+ Key** → **Play**.
+**Save** writes the file and attaches it to the owning part or model.
