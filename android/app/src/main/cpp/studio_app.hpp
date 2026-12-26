@@ -97,7 +97,10 @@ public:
     bool showExplorer = true;
     bool showProperties = true;
     bool showOutput = true;
-    bool showGrid = true;
+    // The editor grid is off by default: a grid that a project cannot get rid of is a bug, and
+    // "how do I delete this grid" was the most confusing part of the viewport. Persisted in
+    // graphics.json, so whatever you pick survives a restart.
+    bool showGrid = false;
     GraphicsSettings gfx;
     void loadGraphics();
     void saveGraphics();

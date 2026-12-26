@@ -792,3 +792,59 @@ the draw-distance setting (the Performance preset sets 45 units) hid parts in th
   **Verify 3D culling maths**): parts on every screen edge stay visible, parts 15% outside the edge
   stay visible thanks to the margin, parts 40% outside are still skipped, and a large part whose
   centre is off screen but which covers the corner is kept.
+
+### 25. The grid, the sky and the one-file script
+
+Three things could not be changed at all, which is the same bug seen from three sides: a part of the
+project existed only inside the editor's drawing code, so there was nothing in the files to edit.
+
+**The grid had no off switch that stuck.** It is a background pass, not a scene node, so it could
+not be selected or deleted, and it came back on every launch. Now:
+
+- `showGrid` defaults to **off** for a fresh install and is saved in `graphics.json`, so whatever
+  you pick survives a restart. `Grid` in the view ribbon and `Grid` in Settings -> Graphics are the
+  same switch, and it also controls the in-game grid (`gridInGame`), so "no grid" means no grid.
+- Nothing else draws a grid, so turning it off leaves the viewport clean.
+
+**The sky could not be changed** when a project's `scene.json` had no `Environment` node - the Sky
+dialog and the Properties rows then edited nothing. `StudioScene::ensureEnvironment()` creates the
+node (default Day values) whenever a 3D project is opened or a Sky dialog is about to show, and
+saves it, so `clockTime`, `skyTopColor`, `skyBotColor`, `skyPreset`, `skyTexture`,
+`skyTextureRotation` and `skyTextureMix` are always in the file.
+
+- The generated `scene.json` of a new 3D project now writes `clockTime`, `skyPreset`,
+  `skyTopColor`, `skyBotColor`, `skyTexture`, `skyTextureRotation` and `skyTextureMix` into the
+  `Environment` node instead of only `clockTime`, so the sky is visible in the file and editable
+  by hand from the first launch.
+- Properties on `Environment` now shows the real hex of `Sky Top` / `Sky Horizon` (it used to print
+  a bare `#`), plus `Sky Image` and `Sky Rotation`.
+- A colour picked by hand sets `skyPreset = "Custom"`, and `applyClockTimeToEnv()` no longer rewrites
+  the colours of a `Custom` sky - only `Space`, `Overcast` and `Custom` are left alone by the clock,
+  every other preset still follows the hour.
+- The AI can now set `skyTop`, `skyBottom` and `skyRotation` as Environment properties (the brief
+  lists them), and an explicit colour wins over the clock.
+
+**The starter game was one big file.** `scripts/player.obs` held input, physics, camera and the HUD
+in 190 lines. It is now three files, each with its own header and its own `scene.OnUpdate:Connect`
+where it needs one:
+
+- `scripts/joystick.obs` - touch handling, the joystick and JUMP button, `move_x` / `move_z` /
+  `jump_pressed` as globals, and the drawing of the controls.
+- `scripts/camera.obs` - orbit drag, `cam_yaw` / `cam_pitch` / `cam_dist`, `cam_update(target)`.
+- `scripts/player.obs` - the controller: `_is_solid`, `player_move`, the frame update, the HUD hint;
+  it `require`s the other two, which works through `package.path` (`./?.obs`).
+
+The template tag is now `_joy_ver5`. `upgradeLegacySdk()` rewrites any `player.obs` older than that
+into the split layout (`writeModules()` creates or refreshes `joystick.obs` and `camera.obs`), so
+existing projects get the new files too. Hand edits are preserved: a module that already carries
+`_joy_ver5` is never overwritten.
+
+The AI brief gained the same rule, because the model was writing 300-line monoliths: **one feature =
+one file**, under ~60 lines each, joystick / camera / movement / HUD in separate `script` actions
+that share globals. CI enforces the split with `android/tests/test_project_templates.cpp` (step
+**Verify starter project scripts are split**): it pulls the three Java string constants back out of
+`ProjectStore.java`, compiles each one with the real Obsidronium parser, and checks that the
+joystick file has no physics, the camera has no drawing, and no file grows back into a blob.
+The same test loads the generated `scene.json` through `StudioScene`, checks that the sky survives
+the round trip, and checks that a scene without an `Environment` node gets one.
+

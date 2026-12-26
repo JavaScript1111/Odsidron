@@ -47,6 +47,12 @@ jobs:
           g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src \
               android/tests/test_ai_examples.cpp /tmp/obsidian_core.o -o /tmp/test_ai_examples -lm
           /tmp/test_ai_examples
+      - name: Verify starter project scripts are split (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src \
+              android/tests/test_project_templates.cpp /tmp/obsidian_core.o -o /tmp/test_project_templates -lm
+          /tmp/test_project_templates
       - name: Verify AI chat JSON (host test)
         shell: bash
         run: |

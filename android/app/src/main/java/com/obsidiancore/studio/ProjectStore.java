@@ -264,109 +264,32 @@ final class ProjectStore {
             "{\"id\":\"n7\",\"name\":\"PlayerScript\",\"className\":\"Script\",\"scriptPath\":\"scripts/player.obs\",\"children\":[]}," +
             "{\"id\":\"n14\",\"name\":\"MainScript\",\"className\":\"Script\",\"scriptPath\":\"main.obs\",\"children\":[]}" +
             "]}," +
-            "{\"id\":\"n8\",\"name\":\"Environment\",\"className\":\"Environment\",\"expanded\":false,\"clockTime\":14,\"children\":[]}," +
+            "{\"id\":\"n8\",\"name\":\"Environment\",\"className\":\"Environment\",\"expanded\":false," +
+            "\"clockTime\":14,\"skyPreset\":\"Day\",\"skyTopColor\":-14782780,\"skyBotColor\":-7551758," +
+            "\"skyTexture\":\"\",\"skyTextureRotation\":0,\"skyTextureMix\":1,\"children\":[]}," +
             "{\"id\":\"n9\",\"name\":\"HUD\",\"className\":\"HUD\",\"expanded\":false,\"children\":[]}" +
             "]}}\n";
     }
 
     private static String playerScriptObs() {
-        return "-- Player Character Controller (Obsidronium) _joy_ver4\n" +
-            "-- Left joystick = Move | Right button = Jump | Right drag = Rotate Camera\n" +
+        return "" +
+            "-- Player controller (Obsidronium) _joy_ver5\n" +
+            "-- Owns the frame: input comes from scripts/joystick.obs, the camera from scripts/camera.obs,\n" +
+            "-- physics and drawing are here.\n" +
+            "require('scripts.joystick')\n" +
+            "require('scripts.camera')\n" +
+            "\n" +
             "player = world:FindFirstChild('Player')\n" +
-            "cam = world:FindFirstChild('Camera3D')\n" +
             "float vy = 0.0\n" +
             "bool grounded = true\n" +
-            "float move_x = 0.0\n" +
-            "float move_z = 0.0\n" +
-            "int move_tid = -1\n" +
-            "int jump_tid = -1\n" +
-            "int cam_tid = -1\n" +
-            "float joy_ox = 0.0\n" +
-            "float joy_oy = 0.0\n" +
-            "float cam_lx = 0.0\n" +
-            "float cam_ly = 0.0\n" +
-            "float cam_yaw = 0.0\n" +
-            "float cam_pitch = 0.32\n" +
-            "float cam_dist = 12.5\n\n" +
-            "func _joy_metrics():\n" +
-            "    w = screen_width()\n" +
-            "    h = screen_height()\n" +
-            "    jr = math.max(58.0, math.min(w, h) * 0.11)\n" +
-            "    jx = math.max(jr + 30.0, w * 0.14)\n" +
-            "    jy = h - math.max(jr + 30.0, h * 0.22)\n" +
-            "    br = math.max(50.0, math.min(w, h) * 0.095)\n" +
-            "    bx = w - math.max(br + 30.0, w * 0.14)\n" +
-            "    by = h - math.max(br + 30.0, h * 0.22)\n" +
-            "    return w, h, jx, jy, jr, bx, by, br\n\n" +
+            "\n" +
             "func _is_solid(b):\n" +
             "    if not b or b == player or not b.Collidable:\n" +
             "        return false\n" +
             "    c = b.ClassName\n" +
-            "    return c == 'Box' or c == 'Wedge' or c == 'Sphere' or c == 'Cylinder' or c == 'Plane' or c == 'GltfModel' or c == 'Part'\n\n" +
-            "func on_touch(int id, float x, float y, bool down):\n" +
-            "    w, h, jx, jy, jr, bx, by, br = _joy_metrics()\n" +
-            "    d_jump = math.sqrt((x - bx) * (x - bx) + (y - by) * (y - by))\n" +
-            "    if id == jump_tid or (id ~= move_tid and id ~= cam_tid and d_jump <= br * 1.35):\n" +
-            "        if down:\n" +
-            "            if jump_tid == -1:\n" +
-            "                jump_tid = id\n" +
-            "                if grounded:\n" +
-            "                    vy = 12.2\n" +
-            "                    grounded = false\n" +
-            "        else:\n" +
-            "            if jump_tid == id:\n" +
-            "                jump_tid = -1\n" +
-            "        return\n" +
-            "    d_joy = math.sqrt((x - jx) * (x - jx) + (y - jy) * (y - jy))\n" +
-            "    if id == cam_tid or (id ~= move_tid and x > w * 0.36 and d_joy > jr * 1.45):\n" +
-            "        if down:\n" +
-            "            if cam_tid == -1:\n" +
-            "                cam_tid = id\n" +
-            "                cam_lx = x\n" +
-            "                cam_ly = y\n" +
-            "            elseif cam_tid == id:\n" +
-            "                cam_yaw -= (x - cam_lx) * 0.0065\n" +
-            "                cam_pitch = math.max(0.08, math.min(1.15, cam_pitch + (y - cam_ly) * 0.0055))\n" +
-            "                cam_lx = x\n" +
-            "                cam_ly = y\n" +
-            "        else:\n" +
-            "            if cam_tid == id:\n" +
-            "                cam_tid = -1\n" +
-            "        return\n" +
-            "    if down:\n" +
-            "        if move_tid == -1 or (move_tid ~= id and d_joy <= jr * 1.45):\n" +
-            "            move_tid = id\n" +
-            "            if d_joy <= jr * 1.45:\n" +
-            "                joy_ox = jx\n" +
-            "                joy_oy = jy\n" +
-            "            else:\n" +
-            "                joy_ox = x\n" +
-            "                joy_oy = y\n" +
-            "        if move_tid == id:\n" +
-            "            dx = x - joy_ox\n" +
-            "            dy = y - joy_oy\n" +
-            "            len = math.sqrt(dx * dx + dy * dy)\n" +
-            "            if len > 5.0:\n" +
-            "                s = math.min(1.0, len / jr)\n" +
-            "                move_x = (dx / len) * s\n" +
-            "                move_z = (dy / len) * s\n" +
-            "            else:\n" +
-            "                move_x = 0.0\n" +
-            "                move_z = 0.0\n" +
-            "    else:\n" +
-            "        if move_tid == id:\n" +
-            "            move_tid = -1\n" +
-            "            move_x = 0.0\n" +
-            "            move_z = 0.0\n\n" +
-            "func release_controls():\n" +
-            "    move_tid = -1\n" +
-            "    jump_tid = -1\n" +
-            "    cam_tid = -1\n" +
-            "    move_x = 0.0\n" +
-            "    move_z = 0.0\n\n" +
-            "func on_update(float dt):\n" +
-            "    if not player:\n" +
-            "        return\n" +
+            "    return c == 'Box' or c == 'Wedge' or c == 'Sphere' or c == 'Cylinder' or c == 'Plane' or c == 'GltfModel' or c == 'Part'\n" +
+            "\n" +
+            "func player_move(float dt):\n" +
             "    speed = 11.5\n" +
             "    cy = math.cos(cam_yaw)\n" +
             "    sy = math.sin(cam_yaw)\n" +
@@ -434,24 +357,169 @@ final class ProjectStore {
             "    p.Y = ny\n" +
             "    if math.abs(wx) > 0.05 or math.abs(wz) > 0.05:\n" +
             "        player.Rotation = Vector3.new(0, math.deg(math.atan2(wx, wz)), 0)\n" +
-            "    if cam:\n" +
-            "        cp = math.cos(cam_pitch)\n" +
-            "        sp = math.sin(cam_pitch)\n" +
-            "        cam.Position = Vector3.new(p.X + sy * cp * cam_dist, p.Y + 1.4 + sp * cam_dist, p.Z + cy * cp * cam_dist)\n" +
-            "        cam.Rotation = Vector3.new(-math.deg(cam_pitch), math.deg(cam_yaw), 0.0)\n\n" +
+            "\n" +
+            "func on_touch(int id, float x, float y, bool down):\n" +
+            "    joy_on_touch(id, x, y, down)\n" +
+            "\n" +
+            "func on_update(float dt):\n" +
+            "    if not player:\n" +
+            "        return\n" +
+            "    if jump_pressed and grounded:\n" +
+            "        vy = 12.2\n" +
+            "        grounded = false\n" +
+            "    jump_pressed = false\n" +
+            "    player_move(dt)\n" +
+            "    cam_update(player)\n" +
+            "\n" +
             "func draw():\n" +
-            "    w, h, jx, jy, jr, bx, by, br = _joy_metrics()\n" +
-            "    draw_circle_outline(jx, jy, jr, 3.5, 0.0, 0.0, 0.0, 1.0)\n" +
-            "    kx = jx + move_x * jr * 0.62\n" +
-            "    ky = jy + move_z * jr * 0.62\n" +
-            "    draw_circle(kx, ky, jr * 0.40, 0.0, 0.0, 0.0, 1.0)\n" +
-            "    draw_circle_outline(bx, by, br, 3.5, 0.0, 0.0, 0.0, 1.0)\n" +
+            "    joy_draw()\n" +
+            "    w = screen_width()\n" +
             "    set_text_align('center')\n" +
-            "    ts = math.max(16.0, br * 0.42)\n" +
-            "    draw_text('JUMP', bx, by - ts * 0.55, ts, 0.0, 0.0, 0.0, 1.0)\n" +
             "    draw_text('Drag right = Camera', w * 0.5, 16.0, 16.0, 0.0, 0.0, 0.0, 0.75)\n" +
-            "    set_text_align('left')\n\n" +
+            "    set_text_align('left')\n" +
+            "\n" +
             "scene.OnUpdate:Connect(on_update)\n";
+    }
+
+    private static String joystickScriptObs() {
+        return "" +
+            "-- Virtual joystick and jump button (Obsidronium) _joy_ver5\n" +
+            "-- Input only: publishes move_x / move_z / jump_pressed for scripts/player.obs and hands\n" +
+            "-- right-side drags to scripts/camera.obs. The on-screen controls are drawn here too.\n" +
+            "float move_x = 0.0\n" +
+            "float move_z = 0.0\n" +
+            "float joy_ox = 0.0\n" +
+            "float joy_oy = 0.0\n" +
+            "int move_tid = -1\n" +
+            "int jump_tid = -1\n" +
+            "bool jump_pressed = false\n" +
+            "\n" +
+            "-- Screen metrics, recomputed every use so a rotation or a resize just works.\n" +
+            "float joy_w = 0.0\n" +
+            "float joy_h = 0.0\n" +
+            "float joy_cx = 0.0\n" +
+            "float joy_cy = 0.0\n" +
+            "float joy_r = 0.0\n" +
+            "float btn_x = 0.0\n" +
+            "float btn_y = 0.0\n" +
+            "float btn_r = 0.0\n" +
+            "\n" +
+            "func joy_metrics():\n" +
+            "    w = screen_width()\n" +
+            "    h = screen_height()\n" +
+            "    joy_w = w\n" +
+            "    joy_h = h\n" +
+            "    joy_r = math.max(58.0, math.min(w, h) * 0.11)\n" +
+            "    joy_cx = math.max(joy_r + 30.0, w * 0.14)\n" +
+            "    joy_cy = h - math.max(joy_r + 30.0, h * 0.22)\n" +
+            "    btn_r = math.max(50.0, math.min(w, h) * 0.095)\n" +
+            "    btn_x = w - math.max(btn_r + 30.0, w * 0.14)\n" +
+            "    btn_y = h - math.max(btn_r + 30.0, h * 0.22)\n" +
+            "\n" +
+            "func joy_on_touch(int id, float x, float y, bool down):\n" +
+            "    joy_metrics()\n" +
+            "    dj = math.sqrt((x - btn_x) * (x - btn_x) + (y - btn_y) * (y - btn_y))\n" +
+            "    if id == jump_tid or (id ~= move_tid and id ~= cam_tid and dj <= btn_r * 1.35):\n" +
+            "        if down:\n" +
+            "            if jump_tid == -1:\n" +
+            "                jump_tid = id\n" +
+            "                jump_pressed = true\n" +
+            "        else:\n" +
+            "            if jump_tid == id:\n" +
+            "                jump_tid = -1\n" +
+            "        return true\n" +
+            "    d_joy = math.sqrt((x - joy_cx) * (x - joy_cx) + (y - joy_cy) * (y - joy_cy))\n" +
+            "    if id == cam_tid or (id ~= move_tid and x > joy_w * 0.40 and d_joy > joy_r * 1.45):\n" +
+            "        cam_on_drag(id, x, y, down)\n" +
+            "        return true\n" +
+            "    if down:\n" +
+            "        if move_tid == -1 or (move_tid ~= id and d_joy <= joy_r * 1.45):\n" +
+            "            move_tid = id\n" +
+            "            if d_joy <= joy_r * 1.45:\n" +
+            "                joy_ox = joy_cx\n" +
+            "                joy_oy = joy_cy\n" +
+            "            else:\n" +
+            "                joy_ox = x\n" +
+            "                joy_oy = y\n" +
+            "        if move_tid == id:\n" +
+            "            dx = x - joy_ox\n" +
+            "            dy = y - joy_oy\n" +
+            "            ln = math.sqrt(dx * dx + dy * dy)\n" +
+            "            if ln > 5.0:\n" +
+            "                s = math.min(1.0, ln / joy_r)\n" +
+            "                move_x = (dx / ln) * s\n" +
+            "                move_z = (dy / ln) * s\n" +
+            "            else:\n" +
+            "                move_x = 0.0\n" +
+            "                move_z = 0.0\n" +
+            "    else:\n" +
+            "        if move_tid == id:\n" +
+            "            move_tid = -1\n" +
+            "            move_x = 0.0\n" +
+            "            move_z = 0.0\n" +
+            "    return true\n" +
+            "\n" +
+            "func joy_release():\n" +
+            "    move_tid = -1\n" +
+            "    jump_tid = -1\n" +
+            "    cam_tid = -1\n" +
+            "    jump_pressed = false\n" +
+            "    move_x = 0.0\n" +
+            "    move_z = 0.0\n" +
+            "\n" +
+            "func joy_draw():\n" +
+            "    joy_metrics()\n" +
+            "    draw_circle_outline(joy_cx, joy_cy, joy_r, 3.5, 0.0, 0.0, 0.0, 1.0)\n" +
+            "    kx = joy_cx + move_x * joy_r * 0.62\n" +
+            "    ky = joy_cy + move_z * joy_r * 0.62\n" +
+            "    draw_circle(kx, ky, joy_r * 0.40, 0.0, 0.0, 0.0, 1.0)\n" +
+            "    draw_circle_outline(btn_x, btn_y, btn_r, 3.5, 0.0, 0.0, 0.0, 1.0)\n" +
+            "    set_text_align('center')\n" +
+            "    ts = math.max(16.0, btn_r * 0.42)\n" +
+            "    draw_text('JUMP', btn_x, btn_y - ts * 0.55, ts, 0.0, 0.0, 0.0, 1.0)\n" +
+            "    set_text_align('left')\n";
+    }
+
+    private static String cameraScriptObs() {
+        return "" +
+            "-- Orbit camera (Obsidronium) _joy_ver5\n" +
+            "-- Right-side drags rotate the camera, which then follows the player.\n" +
+            "float cam_yaw = 0.0\n" +
+            "float cam_pitch = 0.32\n" +
+            "float cam_dist = 12.5\n" +
+            "float cam_lx = 0.0\n" +
+            "float cam_ly = 0.0\n" +
+            "int cam_tid = -1\n" +
+            "\n" +
+            "func cam_on_drag(int id, float x, float y, bool down):\n" +
+            "    if down:\n" +
+            "        if cam_tid == -1:\n" +
+            "            cam_tid = id\n" +
+            "            cam_lx = x\n" +
+            "            cam_ly = y\n" +
+            "        elseif cam_tid == id:\n" +
+            "            cam_yaw -= (x - cam_lx) * 0.0065\n" +
+            "            cam_pitch = math.max(0.08, math.min(1.15, cam_pitch + (y - cam_ly) * 0.0055))\n" +
+            "            cam_lx = x\n" +
+            "            cam_ly = y\n" +
+            "    else:\n" +
+            "        if cam_tid == id:\n" +
+            "            cam_tid = -1\n" +
+            "    return true\n" +
+            "\n" +
+            "func cam_update(target):\n" +
+            "    if not target:\n" +
+            "        return\n" +
+            "    cam = world:FindFirstChild('Camera3D')\n" +
+            "    if not cam:\n" +
+            "        return\n" +
+            "    p = target.Position\n" +
+            "    cp = math.cos(cam_pitch)\n" +
+            "    sp = math.sin(cam_pitch)\n" +
+            "    cy = math.cos(cam_yaw)\n" +
+            "    sy = math.sin(cam_yaw)\n" +
+            "    cam.Position = Vector3.new(p.X + sy * cp * cam_dist, p.Y + 1.4 + sp * cam_dist, p.Z + cy * cp * cam_dist)\n" +
+            "    cam.Rotation = Vector3.new(-math.deg(cam_pitch), math.deg(cam_yaw), 0.0)\n";
     }
 
     File create3DScratchProject(String requested) throws IOException {
@@ -471,11 +539,36 @@ final class ProjectStore {
             "func update(float dt):\n" +
             "    scene:step(dt)\n");
         write(new File(project, "scripts/player.obs"), playerScriptObs());
+        write(new File(project, "scripts/joystick.obs"), joystickScriptObs());
+        write(new File(project, "scripts/camera.obs"), cameraScriptObs());
         write(new File(project, "scripts/obsidian_sdk.obs"), obsidianSdkCode());
         write(new File(project, "animations/float.anim.json"), defaultFloatAnimJson());
         write(new File(project, "animations/spin.anim.json"), defaultSpinAnimJson());
         write(new File(project, "scene.json"), playableSceneJson());
         return project;
+    }
+
+    // joystick.obs and camera.obs are separate files the player requires. They are rewritten
+    // when missing or when they predate the current tag, and left alone otherwise so edits
+    // people made by hand survive.
+    private void writeModules(File project) {
+        String[][] mods = {
+            {"scripts/joystick.obs", joystickScriptObs()},
+            {"scripts/camera.obs", cameraScriptObs()},
+        };
+        for (String[] m : mods) {
+            File f = new File(project, m[0]);
+            try {
+                if (!f.isFile()) {
+                    File parent = f.getParentFile();
+                    if (parent != null) parent.mkdirs();
+                    write(f, m[1]);
+                } else if (!read(f).contains("_joy_ver5")) {
+                    write(f, m[1]);
+                }
+            } catch (IOException ignored) {
+            }
+        }
     }
 
     void upgradeLegacySdk() {
@@ -502,8 +595,13 @@ final class ProjectStore {
                 if (pf.isFile()) {
                     try {
                         String p = read(pf);
-                        if (p.contains("Player Character Controller") && !p.contains("_joy_ver4")) {
+                        // Anything older than the split template (_joy_ver5) is rewritten into
+                        // player + joystick + camera, so existing games get the new file layout too.
+                        if (p.contains("Player Character Controller") && !p.contains("_joy_ver5")) {
                             write(pf, playerScriptObs());
+                            writeModules(project);
+                        } else if (p.contains("_joy_ver5")) {
+                            writeModules(project);
                         }
                     } catch (IOException ignored) {
                     }
@@ -526,6 +624,7 @@ final class ProjectStore {
                         if (emptyScene && generatedMain) {
                             write(sceneFile, playableSceneJson());
                             write(playerFile, playerScriptObs());
+                            writeModules(project);
                             write(mainFile,
                                 "-- " + project.getName() + " (3D Game with Joystick + Animations)\n" +
                                 "json = require('json')\n" +

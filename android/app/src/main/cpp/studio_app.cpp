@@ -290,6 +290,7 @@ void StudioApp::loadGraphics() {
             gfx.cullDistance = std::max(0.0f, (float)j.d("cullDistance", gfx.cullDistance));
             gfx.skyDetail = std::clamp((int)j.d("skyDetail", gfx.skyDetail), 0, 2);
             if (j.get("gridInGame")) gfx.gridInGame = j.bl("gridInGame", gfx.gridInGame);
+            if (j.get("showGrid")) showGrid = j.bl("showGrid", showGrid);
             if (j.get("showFps")) gfx.showFps = j.bl("showFps", gfx.showFps);
             if (j.get("showConsole")) gfx.showConsole = j.bl("showConsole", gfx.showConsole);
         }
@@ -302,9 +303,10 @@ void StudioApp::saveGraphics() {
     std::snprintf(buf, sizeof(buf),
                   "{\n  \"preset\": %d,\n  \"shadowMode\": %d,\n  \"shadowStrength\": %.2f,\n"
                   "  \"meshDetail\": %d,\n  \"cullDistance\": %.1f,\n  \"skyDetail\": %d,\n"
-                  "  \"gridInGame\": %s,\n  \"showFps\": %s,\n  \"showConsole\": %s\n}\n",
+                  "  \"gridInGame\": %s,\n  \"showGrid\": %s,\n  \"showFps\": %s,\n  \"showConsole\": %s\n}\n",
                   gfx.preset, gfx.shadowMode, gfx.shadowStrength, gfx.meshDetail,
                   gfx.cullDistance, gfx.skyDetail, gfx.gridInGame ? "true" : "false",
+                  showGrid ? "true" : "false",
                   gfx.showFps ? "true" : "false", gfx.showConsole ? "true" : "false");
     std::ofstream out(projectsRoot + "/graphics.json", std::ios::trunc);
     if (out) out << buf;
@@ -518,6 +520,7 @@ void StudioApp::openProject(const std::string &projName, bool is3D) {
 
     if (is3D) {
         scene = StudioScene::loadOrCreate(currentProjectDir);
+        if (scene.ensureEnvironment()) scene.saveToFile(currentProjectDir + "/scene.json");
         if (auto *ws = scene.findService("World3D")) {
             if (!ws->children.empty()) selectedId = ws->children[0].id;
         }
@@ -688,6 +691,8 @@ void StudioApp::stopSim() {
                 std::ofstream out(currentProjectDir + "/scene.json", std::ios::binary | std::ios::trunc);
                 if (out) out << prePlaySceneJson;
                 scene = StudioScene::loadOrCreate(currentProjectDir);
+                if (currentIs3D && scene.ensureEnvironment())
+                    scene.saveToFile(currentProjectDir + "/scene.json");
             }
             prePlaySceneJson.clear();
         }
@@ -1168,7 +1173,9 @@ void StudioApp::applyClockTimeToEnv(SceneNode *env, bool updateSkyColors) {
     float ct = std::fmod(std::max(0.0f, env->clockTime), 24.0f);
     env->clockTime = ct;
     if (!updateSkyColors) return;
-    if (env->skyPreset == "Space" || env->skyPreset == "Overcast") return;
+    // A preset Sky keeps the colours that belong to it; anything the user painted by hand
+    // ("Custom") and the flat Space / Overcast presets must not be rewritten by the clock.
+    if (env->skyPreset == "Space" || env->skyPreset == "Overcast" || env->skyPreset == "Custom") return;
 
     const uint32_t nightTop = 0xFF070D1A, nightBot = 0xFF172542;
     const uint32_t dawnTop  = 0xFF28375E, dawnBot  = 0xFFF59E0B;
@@ -2295,7 +2302,7 @@ void StudioApp::buildTopRibbon() {
         ribBtn("Explorer", showExplorer, 0, [this]() { showExplorer = !showExplorer; });
         ribBtn("Properties", showProperties, 0, [this]() { showProperties = !showProperties; });
         ribBtn("Output", showOutput, 0, [this]() { showOutput = !showOutput; });
-        ribBtn("Grid", showGrid, 0, [this]() { showGrid = !showGrid; });
+        ribBtn("Grid", showGrid, 0, [this]() { showGrid = !showGrid; gfx.gridInGame = showGrid; saveGraphics(); });
         ribBtn("Shadows", showShadows, 0, [this]() { showShadows = !showShadows; });
         ribBtn("Sky", false, 0, [this]() {
             skyEditBot = false;
@@ -2666,12 +2673,12 @@ void StudioApp::buildRightDock() {
                 syncWheelFromArgb(n->skyTopColor);
                 modal = ModalKind::SKY;
             }});
-            props.push_back({"Sky Top", "#", [this, n]() {
+            props.push_back({"Sky Top", fmtHexColor(n->skyTopColor), [this, n]() {
                 promptTargetKey = "SkyTop";
                 syncWheelFromArgb(n->skyTopColor);
                 modal = ModalKind::COLOR;
             }});
-            props.push_back({"Sky Horizon", "#", [this, n]() {
+            props.push_back({"Sky Horizon", fmtHexColor(n->skyBotColor), [this, n]() {
                 promptTargetKey = "SkyBot";
                 syncWheelFromArgb(n->skyBotColor);
                 modal = ModalKind::COLOR;
@@ -2680,6 +2687,19 @@ void StudioApp::buildRightDock() {
                 promptTitle = "ClockTime (0..24)"; promptValue = fmtNum(n->clockTime);
                 promptExtra.clear(); promptTargetKey = "ClockTime"; modal = ModalKind::TEXT_PROMPT;
             }});
+            {
+                std::string skyTex = n->skyTexture;
+                auto sl = skyTex.find_last_of('/');
+                if (sl != std::string::npos) skyTex = skyTex.substr(sl + 1);
+                if (skyTex.empty()) skyTex = "none (gradient)";
+                props.push_back({"Sky Image", skyTex, [this, n]() {
+                    if (callbacks.openTexturePicker) callbacks.openTexturePicker(currentProjectName, n->id);
+                }});
+                props.push_back({"Sky Rotation", fmtNum(n->skyTextureRotation) + "\xC2\xB0", [this, n]() {
+                    n->skyTextureRotation = std::fmod(n->skyTextureRotation + 15.0f, 360.0f);
+                    scene.saveToFile(currentProjectDir + "/scene.json");
+                }});
+            }
         } else if (n->isUi()) {
             props.push_back({"Text", n->text, [this, n]() {
                 promptTitle = "Label Text"; promptValue = n->text;
@@ -3407,9 +3427,12 @@ NODES (op add/set). Services that always exist: World3D, Environment, Scripts, H
            CollisionSphere Area3D Script TextLabel Frame
   props: the ONLY dials. pos[x,y,z] center, size[x,y,z] full extent, rot[x,y,z] degrees,
   color "#RRGGBB", transparent 0..0.95, collidable, static, visible, castShadow, segments 6..64,
-  fov 25..110 (Camera3D), energy/range (PointLight3D), clockTime 0..24 and skyTexture
-  (Environment), modelPath (GltfModel), scriptPath (Script), animPath/animAutoPlay/animLoop,
-  text/textSize (TextLabel). Units: 1 = 1 stud, Y is up, rotations in degrees.
+  fov 25..110 (Camera3D), energy/range (PointLight3D), modelPath (GltfModel), scriptPath
+  (Script), animPath/animAutoPlay/animLoop, text/textSize (TextLabel).
+  THE SKY (Environment node): clockTime 0..24, skyPreset "Day|Sunset|Night|Overcast|Space|Custom",
+  skyTop "#RRGGBB" (zenith), skyBottom "#RRGGBB" (horizon), skyTexture "assets/pano.jpg"
+  (equirect panorama) and skyRotation degrees. The sky lives in scene.json like everything else.
+  Units: 1 = 1 stud, Y is up, rotations in degrees.
   material is a LABEL with no visual effect - the look comes from color, transparency, texture
   and light. There is no bloom, no PBR, no shader material.
 
@@ -3454,9 +3477,15 @@ WORKFLOW
 1. Look at the project context (node tree, clips, script sources) and reuse the existing names.
 2. Decide the nodes, clips and scripts; prefer an "anim" clip for canned motion and a script
    for logic (input, spawning, collisions).
-3. Emit few, complete actions. Never rewrite a file partially. Keep scripts under 120 lines.
-4. If a request cannot be done, do the closest thing and say so in "say".
-5. Never add permissions, network access, ads or installs to the game.
+3. Emit few, complete actions. Never rewrite a file partially.
+4. ONE FEATURE = ONE FILE. Never put the whole game into one script: joystick input goes to
+   scripts/joystick.lua, camera to scripts/camera.lua, movement/physics to scripts/player.lua,
+   score/HUD to scripts/hud.lua, and so on. Each file under 60 lines, each its own "script"
+   action, and the modules share globals - define "func joy_update(dt):" in one and call it from
+   the file that owns scene.OnUpdate. A single 300-line file is a bug, not a shortcut.
+5. Keep the files small enough to read: if a file needs more than ~60 lines, split it.
+6. If a request cannot be done, do the closest thing and say so in "say".
+7. Never add permissions, network access, ads or installs to the game.
 )BRIEF";
     return s;
 }
@@ -3648,6 +3677,25 @@ void StudioApp::aiApplyProps(SceneNode &n, const JsonVal &a) {
     }
     // Time of day drives the sky gradient, which is derived rather than stored.
     if (timeChanged) applyClockTimeToEnv(&n, true);
+    // Explicit sky colours come after the clock, so "make the sky dark blue" wins over the
+    // gradient the clock would have picked.
+    std::string skyTopStr = a.s("skyTop", "");
+    if (!skyTopStr.empty()) {
+        uint32_t c = 0;
+        if (parseHexColor(skyTopStr, c)) {
+            n.skyTopColor = c;
+            n.skyPreset = "Custom";
+        }
+    }
+    std::string skyBotStr = a.s("skyBottom", "");
+    if (!skyBotStr.empty()) {
+        uint32_t c = 0;
+        if (parseHexColor(skyBotStr, c)) {
+            n.skyBotColor = c;
+            n.skyPreset = "Custom";
+        }
+    }
+    if (a.get("skyRotation")) n.skyTextureRotation = (float)a.d("skyRotation", n.skyTextureRotation);
 }
 
 bool StudioApp::aiApplyAction(const JsonVal &a) {
@@ -3837,6 +3885,8 @@ bool StudioApp::aiApplyResponse(const std::string &content) {
                 out << ss.str();
                 out.close();
                 scene = StudioScene::loadOrCreate(currentProjectDir);
+                if (currentIs3D && scene.ensureEnvironment())
+                    scene.saveToFile(currentProjectDir + "/scene.json");
                 appendOutput("AI: that answer would have removed " +
                                  std::to_string(aiSceneNodesBefore - nodesAfter) +
                                  " part(s), so the scene was restored from the snapshot",
@@ -3965,6 +4015,8 @@ int StudioApp::restoreAiBackups(bool report) {
         (void)system(cmd.c_str());
         if (!currentProjectDir.empty()) {
             scene = StudioScene::loadOrCreate(currentProjectDir);
+            if (currentIs3D && scene.ensureEnvironment())
+                scene.saveToFile(currentProjectDir + "/scene.json");
             animDocCache.clear();
             activeAnim = AnimDoc{};
             activeAnimFile.clear();
@@ -4611,6 +4663,7 @@ void StudioApp::buildModal() {
                });
     } else if (modal == ModalKind::SKY) {
         closeBtn("Sky & Atmosphere");
+        if (!scene.findEnvironment() && !currentProjectDir.empty()) scene.ensureEnvironment();
         SceneNode *env = scene.findEnvironment();
         struct SkyDef { const char *name; uint32_t top, bot; float ct; };
         static const SkyDef presets[] = {

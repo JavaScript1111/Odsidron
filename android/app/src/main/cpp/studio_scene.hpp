@@ -700,6 +700,21 @@ public:
         }
         return nullptr;
     }
+    // Older projects (and hand-written scene.json) can lack the Environment node entirely. Then
+    // the Sky dialog had nothing to write to - the sky simply could not be changed. This creates
+    // it with the default daytime values, so the sky always exists in the files.
+    bool ensureEnvironment() {
+        if (findEnvironment()) return false;
+        SceneNode env = makeNode(genId(), "Environment", "Environment");
+        env.expanded = false;
+        env.clockTime = 14.0f;
+        env.skyTopColor = 0xFF1E6EC4;
+        env.skyBotColor = 0xFF8CC4F2;
+        env.skyPreset = "Day";
+        root.children.push_back(std::move(env));
+        return true;
+    }
+
     SceneNode *findEnvironment() {
         for (auto &c : root.children) {
             if (c.className == "Environment" || c.className == "Lighting") return &c;
