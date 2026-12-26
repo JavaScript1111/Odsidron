@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "ai_guards.hpp"
+#include "studio_cull.hpp"
 #include "studio_app.hpp"
 #include "ai_examples.hpp"
 #include "obsidian_core.h"
@@ -1761,29 +1762,33 @@ void StudioApp::build3DScene() {
 
     float tanY = std::tan(fovY * 0.5f);
     float tanX = tanY * aspect;
-    // Conservative camera-frustum test for a bounding sphere: a node is skipped only when its
-    // whole sphere is behind the eye, off the side, or outside the light box.
+    // Culling runs only while a game is playing. In the editor the whole scene is drawn: parts
+    // disappearing from the viewport while you are editing them is always a bug, not a feature.
+    const bool cullOn = (runningLua || playerOnly);
+    StudioCull::Camera cullCam{};
+    cullCam.eye[0] = eye.x; cullCam.eye[1] = eye.y; cullCam.eye[2] = eye.z;
+    cullCam.fwd[0] = fwd.x; cullCam.fwd[1] = fwd.y; cullCam.fwd[2] = fwd.z;
+    cullCam.right[0] = right.x; cullCam.right[1] = right.y; cullCam.right[2] = right.z;
+    cullCam.up[0] = up.x; cullCam.up[1] = up.y; cullCam.up[2] = up.z;
+    cullCam.tanX = tanX;
+    cullCam.tanY = tanY;
+    cullCam.farZ = zf;
+    cullCam.margin = 1.30f;   // 30% wider than the screen, so nothing pops at the edges
+    const float lCenter[3] = {lEye.x, lEye.y, lEye.z};
+    const float lFwd3[3] = {lFwd.x, lFwd.y, lFwd.z};
+    const float lRight3[3] = {lRight.x, lRight.y, lRight.z};
+    const float lUp3[3] = {lUp.x, lUp.y, lUp.z};
     auto inView = [&](const SceneNode &n) {
-        if (eye.x == 0.0f && eye.y == 0.0f && eye.z == 0.0f) return true;
-        float r = StudioScene::boundRadius(n);
-        Vec3f d{n.posX - eye.x, n.posY - eye.y, n.posZ - eye.z};
-        float fz = d.x * fwd.x + d.y * fwd.y + d.z * fwd.z;
-        if (fz < -r) return false;
-        float rx = d.x * right.x + d.y * right.y + d.z * right.z;
-        float uy = d.x * up.x + d.y * up.y + d.z * up.z;
-        float z = std::max(fz, 0.0f);
-        if (std::fabs(rx) > z * tanX + r) return false;
-        if (std::fabs(uy) > z * tanY + r) return false;
-        return true;
+        if (!cullOn) return true;
+        // A glTF model's real extent is not in sizeX/Y/Z, so its bound would lie: never cull it.
+        if (n.className == "GltfModel") return true;
+        float r = std::max(StudioScene::boundRadius(n), 1.5f);
+        return StudioCull::sphereInView(cullCam, n.posX, n.posY, n.posZ, r);
     };
     auto inLightBox = [&](const SceneNode &n) {
-        float r = StudioScene::boundRadius(n);
-        Vec3f d{n.posX - lEye.x, n.posY - lEye.y, n.posZ - lEye.z};
-        float fz = d.x * lFwd.x + d.y * lFwd.y + d.z * lFwd.z;
-        if (fz < lzn - r || fz > lzf + r) return false;
-        float rx = d.x * lRight.x + d.y * lRight.y + d.z * lRight.z;
-        float uy = d.x * lUp.x + d.y * lUp.y + d.z * lUp.z;
-        return (std::fabs(rx) <= S + r) && (std::fabs(uy) <= S + r);
+        float r = std::max(StudioScene::boundRadius(n), 0.5f);
+        const float c[3] = {n.posX, n.posY, n.posZ};
+        return StudioCull::sphereInLightBox(c, r, lCenter, S, lzn, lzf, lFwd3, lRight3, lUp3);
     };
     // Hash of everything that changes the generated vertices; unchanged parts are copied out of
     // the cache instead of being rebuilt.
@@ -1806,7 +1811,7 @@ void StudioApp::build3DScene() {
     int drawnMeshes = 0, culledMeshes = 0;
     for (const auto *p : meshes) {
         if (p->transparency >= 0.99f) continue;
-        if (gfx.cullDistance > 0.0f) {
+        if (cullOn && gfx.cullDistance > 0.0f) {
             float dx = p->posX - eye.x, dy = p->posY - eye.y, dz = p->posZ - eye.z;
             float reach = std::max({p->sizeX, p->sizeY, p->sizeZ}) * 0.5f + 1.0f;
             if (dx * dx + dy * dy + dz * dz - reach * reach > gfx.cullDistance * gfx.cullDistance) {
@@ -4945,7 +4950,7 @@ void StudioApp::buildModal() {
         {
             std::string dist = gfx.cullDistance <= 0.0f ? "Off"
                              : (std::to_string((int)std::lround(gfx.cullDistance)) + " u");
-            rowBtn("Draw dist", dist, 0, [this, touchCustom]() {
+            rowBtn("In-game dist", dist, 0, [this, touchCustom]() {
                 static const float opts[] = {0.0f, 30.0f, 45.0f, 60.0f, 90.0f};
                 int idx = 1;
                 for (int i = 0; i < 5; ++i) {

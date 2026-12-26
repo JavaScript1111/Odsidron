@@ -775,3 +775,20 @@ still lines up with what you see.
 Explorer draws the scene tree, and nothing had created a `Script` node for it. `aiWriteScript()` now
 adds one under the `Scripts` service (creating the service if the project has none) and saves
 `scene.json`, so the file shows up in the tree immediately.
+
+### 24.1 Culling made harmless
+
+Culling was too eager, and it ran while editing: parts you were still looking at disappeared, and
+the draw-distance setting (the Performance preset sets 45 units) hid parts in the editor too.
+
+- Culling now runs **only while a game is playing** (`runningLua || playerOnly`). The editor always
+  draws the whole scene, so nothing can vanish from under your cursor.
+- The camera cone is tested **30% wider than the screen** and every part gets a minimum radius of
+  1.5 units, so a part at the edge - or slightly past it - is never dropped.
+- `GltfModel` parts are never culled: their real extent is not in `sizeX/Y/Z`, so any bound would lie.
+- Draw distance is a **game** setting now (`In-game dist` in Settings -> Graphics); it does not touch
+  the editor viewport.
+- The maths lives in `studio_cull.hpp` and is tested by `android/tests/test_cull.cpp` (CI step
+  **Verify 3D culling maths**): parts on every screen edge stay visible, parts 15% outside the edge
+  stay visible thanks to the margin, parts 40% outside are still skipped, and a large part whose
+  centre is off screen but which covers the corner is kept.

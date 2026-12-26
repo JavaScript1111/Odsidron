@@ -52,6 +52,11 @@ jobs:
         run: |
           g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src android/tests/test_ai_json.cpp -o /tmp/test_ai_json
           /tmp/test_ai_json
+      - name: Verify 3D culling maths (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp android/tests/test_cull.cpp -o /tmp/test_cull
+          /tmp/test_cull
       - name: Verify AI edit guards (host test)
         shell: bash
         run: |
