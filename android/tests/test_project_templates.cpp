@@ -7,13 +7,11 @@
 // out of the Java file exactly the way the compiler would, checks them with the real Obsidronium
 // parser, and enforces the split so nobody quietly merges them back into one blob.
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <string>
-#include <vector>
 
 #include "obsidian_core.h"
+#include "project_template_src.hpp"
+#include "studio_lang.hpp"
 #include "studio_scene.hpp"
 
 static int failures = 0;
@@ -23,48 +21,6 @@ static void check(bool ok, const std::string &what) {
         std::printf("FAIL: %s\n", what.c_str());
         ++failures;
     }
-}
-
-static std::string readFile(const std::string &path) {
-    std::ifstream in(path, std::ios::binary);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
-
-// Pulls the body of "private static String <sig>" out of the Java source and concatenates every
-// string literal in it, decoding \n, \t, \" and \\ the way javac does.
-static std::string extractJavaMethod(const std::string &java, const std::string &sig) {
-    const std::string needle = "private static String " + sig;
-    size_t at = java.find(needle);
-    if (at == std::string::npos) return std::string();
-    size_t bodyStart = java.find('\n', at);
-    if (bodyStart == std::string::npos) return std::string();
-    size_t end = java.find("\n    }\n", bodyStart);
-    if (end == std::string::npos) end = java.size();
-    std::string out;
-    bool inStr = false;
-    for (size_t i = bodyStart; i < end; ++i) {
-        char c = java[i];
-        if (!inStr) {
-            if (c == '"') inStr = true;
-            continue;
-        }
-        if (c == '"') {
-            inStr = false;
-            continue;
-        }
-        if (c == '\\' && i + 1 < end) {
-            char n = java[++i];
-            if (n == 'n') out += '\n';
-            else if (n == 't') out += '\t';
-            else if (n == 'r') out += '\r';
-            else out += n;
-            continue;
-        }
-        out += c;
-    }
-    return out;
 }
 
 static int lineCount(const std::string &src) {
@@ -88,16 +44,15 @@ static void compile(const std::string &name, const std::string &src) {
 }
 
 int main() {
-    const std::string root = "android/app/src/main/java/com/obsidiancore/studio/ProjectStore.java";
-    std::string java = readFile(root);
+    const std::string java = TplSrc::projectStoreSource();
     if (java.empty()) {
-        std::printf("FAIL: cannot read %s (run from the repository root)\n", root.c_str());
+        std::printf("FAIL: cannot read ProjectStore.java (run from the repository root)\n");
         return 1;
     }
 
-    std::string player = extractJavaMethod(java, "playerScriptObs()");
-    std::string joystick = extractJavaMethod(java, "joystickScriptObs()");
-    std::string camera = extractJavaMethod(java, "cameraScriptObs()");
+    const std::string player = TplSrc::jitExtract(java, "playerScriptObs()");
+    const std::string joystick = TplSrc::jitExtract(java, "joystickScriptObs()");
+    const std::string camera = TplSrc::jitExtract(java, "cameraScriptObs()");
 
     check(!player.empty(), "playerScriptObs() exists and is not empty");
     check(!joystick.empty(), "joystickScriptObs() exists and is not empty");
@@ -111,20 +66,37 @@ int main() {
     check(has(player, "require('scripts.joystick')"), "player requires scripts.joystick");
     check(has(player, "require('scripts.camera')"), "player requires scripts.camera");
     check(has(player, "scene.OnUpdate:Connect"), "player connects the frame update once");
-    check(has(player, "_joy_ver5"), "player carries the current template tag");
+    check(has(player, "_joy_ver6"), "player carries the current template tag");
 
     // Input lives in joystick.obs - it must not move the character itself.
     check(has(joystick, "func joy_on_touch("), "joystick owns touch input");
     check(has(joystick, "func joy_draw("), "joystick draws the on-screen controls");
     check(!has(joystick, "player.Position"), "joystick does not move the player");
     check(!has(joystick, "vy -="), "joystick has no physics");
-    check(has(joystick, "_joy_ver5"), "joystick carries the current template tag");
+    check(has(joystick, "_joy_ver6"), "joystick carries the current template tag");
 
     // Camera lives in camera.obs - it must not touch input or the HUD.
     check(has(camera, "func cam_update("), "camera owns the follow camera");
     check(!has(camera, "draw_circle"), "camera does not draw the controls");
     check(!has(camera, "on_touch"), "camera does not read touches directly");
-    check(has(camera, "_joy_ver5"), "camera carries the current template tag");
+    check(has(camera, "_joy_ver6"), "camera carries the current template tag");
+
+    // Module state has to be a plain global: a typed declaration is local to its file, which is
+    // what made 2.6.0 raise "number expected" on every frame (see test_project_smoke.cpp).
+    check(StudioLang::fileLocalIssues(joystick).empty(), "joystick publishes its state without type words");
+    check(StudioLang::fileLocalIssues(camera).empty(), "camera publishes its state without type words");
+
+    // Language mode: strict Lua accepts plain Lua and rejects Obsidronium sugar with a line.
+    const std::string luaOk =
+        "function on_update(dt)\n    local x = 1\n    if x > 0 then\n        print(x)\n    end\nend\n";
+    const std::string luaBad = "float speed = 3\nfunc step(dt):\n    speed = speed + dt\n";
+    check(StudioLang::firstBlockingIssue(StudioLang::LUA, luaOk).empty(), "plain Lua passes Lua mode");
+    check(!StudioLang::firstBlockingIssue(StudioLang::LUA, luaBad).empty(),
+          "Obsidronium sugar is rejected in Lua mode");
+    check(StudioLang::firstBlockingIssue(StudioLang::OBSIDRONIUM, luaBad).empty(),
+          "Obsidronium mode accepts its own syntax");
+    check(!StudioLang::fileLocalIssues(luaBad).empty(), "a typed top-level variable is reported as file-local");
+    check(StudioLang::fileLocalIssues(luaOk).empty(), "plain globals are not reported");
 
     // Nothing regressed into one giant file.
     check(lineCount(player) <= 110, "player.obs stays under 110 lines");
@@ -137,17 +109,21 @@ int main() {
     check(has(java, "writeModules(project)"), "legacy player.obs is upgraded to the split layout");
 
     // The sky exists in scene.json for every 3D project, and a hand-painted sky survives the clock.
-    std::string app = readFile("android/app/src/main/cpp/studio_app.cpp");
-    std::string hpp = readFile("android/app/src/main/cpp/studio_app.hpp");
-    std::string scene = readFile("android/app/src/main/cpp/studio_scene.hpp");
+    const std::string app = TplSrc::readFile("android/app/src/main/cpp/studio_app.cpp");
+    const std::string hpp = TplSrc::readFile("android/app/src/main/cpp/studio_app.hpp");
+    const std::string scene = TplSrc::readFile("android/app/src/main/cpp/studio_scene.hpp");
     check(!app.empty() && !hpp.empty() && !scene.empty(), "editor sources are readable");
     check(has(scene, "bool ensureEnvironment()"), "StudioScene can create a missing Environment node");
     check(has(app, "scene.ensureEnvironment()"), "the editor creates Environment when it is missing");
     check(has(app, "env->skyPreset == \"Custom\") return;"), "the clock keeps a custom sky");
     check(has(hpp, "bool showGrid = false;"), "the editor grid starts off, so it can be turned off");
+    check(has(java, "project.json"), "New 3D Game writes project.json with the script language");
+    check(has(app, "StudioLang::firstBlockingIssue(scriptLang"),
+          "play refuses scripts that break the chosen language");
+    check(has(app, "saveProjectSettings();"), "the language choice is saved with the project");
 
     // The sky has to be in scene.json from day one, and a scene without the node gets one.
-    std::string playable = extractJavaMethod(java, "playableSceneJson()");
+    std::string playable = TplSrc::jitExtract(java, "playableSceneJson()");
     check(!playable.empty(), "playableSceneJson() exists and is not empty");
     check(has(playable, "skyTopColor"), "the template scene stores the sky colours");
     check(has(playable, "skyPreset"), "the template scene stores the sky preset");

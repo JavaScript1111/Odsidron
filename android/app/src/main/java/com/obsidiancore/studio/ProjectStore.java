@@ -273,15 +273,15 @@ final class ProjectStore {
 
     private static String playerScriptObs() {
         return "" +
-            "-- Player controller (Obsidronium) _joy_ver5\n" +
+            "-- Player controller (Obsidronium) _joy_ver6\n" +
             "-- Owns the frame: input comes from scripts/joystick.obs, the camera from scripts/camera.obs,\n" +
             "-- physics and drawing are here.\n" +
             "require('scripts.joystick')\n" +
             "require('scripts.camera')\n" +
             "\n" +
             "player = world:FindFirstChild('Player')\n" +
-            "float vy = 0.0\n" +
-            "bool grounded = true\n" +
+            "vy = 0.0\n" +
+            "grounded = true\n" +
             "\n" +
             "func _is_solid(b):\n" +
             "    if not b or b == player or not b.Collidable:\n" +
@@ -383,26 +383,26 @@ final class ProjectStore {
 
     private static String joystickScriptObs() {
         return "" +
-            "-- Virtual joystick and jump button (Obsidronium) _joy_ver5\n" +
+            "-- Virtual joystick and jump button (Obsidronium) _joy_ver6\n" +
             "-- Input only: publishes move_x / move_z / jump_pressed for scripts/player.obs and hands\n" +
             "-- right-side drags to scripts/camera.obs. The on-screen controls are drawn here too.\n" +
-            "float move_x = 0.0\n" +
-            "float move_z = 0.0\n" +
-            "float joy_ox = 0.0\n" +
-            "float joy_oy = 0.0\n" +
-            "int move_tid = -1\n" +
-            "int jump_tid = -1\n" +
-            "bool jump_pressed = false\n" +
+            "move_x = 0.0\n" +
+            "move_z = 0.0\n" +
+            "joy_ox = 0.0\n" +
+            "joy_oy = 0.0\n" +
+            "move_tid = -1\n" +
+            "jump_tid = -1\n" +
+            "jump_pressed = false\n" +
             "\n" +
             "-- Screen metrics, recomputed every use so a rotation or a resize just works.\n" +
-            "float joy_w = 0.0\n" +
-            "float joy_h = 0.0\n" +
-            "float joy_cx = 0.0\n" +
-            "float joy_cy = 0.0\n" +
-            "float joy_r = 0.0\n" +
-            "float btn_x = 0.0\n" +
-            "float btn_y = 0.0\n" +
-            "float btn_r = 0.0\n" +
+            "joy_w = 0.0\n" +
+            "joy_h = 0.0\n" +
+            "joy_cx = 0.0\n" +
+            "joy_cy = 0.0\n" +
+            "joy_r = 0.0\n" +
+            "btn_x = 0.0\n" +
+            "btn_y = 0.0\n" +
+            "btn_r = 0.0\n" +
             "\n" +
             "func joy_metrics():\n" +
             "    w = screen_width()\n" +
@@ -482,14 +482,14 @@ final class ProjectStore {
 
     private static String cameraScriptObs() {
         return "" +
-            "-- Orbit camera (Obsidronium) _joy_ver5\n" +
+            "-- Orbit camera (Obsidronium) _joy_ver6\n" +
             "-- Right-side drags rotate the camera, which then follows the player.\n" +
-            "float cam_yaw = 0.0\n" +
-            "float cam_pitch = 0.32\n" +
-            "float cam_dist = 12.5\n" +
-            "float cam_lx = 0.0\n" +
-            "float cam_ly = 0.0\n" +
-            "int cam_tid = -1\n" +
+            "cam_yaw = 0.0\n" +
+            "cam_pitch = 0.32\n" +
+            "cam_dist = 12.5\n" +
+            "cam_lx = 0.0\n" +
+            "cam_ly = 0.0\n" +
+            "cam_tid = -1\n" +
             "\n" +
             "func cam_on_drag(int id, float x, float y, bool down):\n" +
             "    if down:\n" +
@@ -542,6 +542,8 @@ final class ProjectStore {
         write(new File(project, "scripts/joystick.obs"), joystickScriptObs());
         write(new File(project, "scripts/camera.obs"), cameraScriptObs());
         write(new File(project, "scripts/obsidian_sdk.obs"), obsidianSdkCode());
+        write(new File(project, "project.json"),
+            "{\n  \"language\": \"obsidronium\"\n}\n");
         write(new File(project, "animations/float.anim.json"), defaultFloatAnimJson());
         write(new File(project, "animations/spin.anim.json"), defaultSpinAnimJson());
         write(new File(project, "scene.json"), playableSceneJson());
@@ -563,7 +565,7 @@ final class ProjectStore {
                     File parent = f.getParentFile();
                     if (parent != null) parent.mkdirs();
                     write(f, m[1]);
-                } else if (!read(f).contains("_joy_ver5")) {
+                } else if (!read(f).contains("_joy_ver6")) {
                     write(f, m[1]);
                 }
             } catch (IOException ignored) {
@@ -595,12 +597,12 @@ final class ProjectStore {
                 if (pf.isFile()) {
                     try {
                         String p = read(pf);
-                        // Anything older than the split template (_joy_ver5) is rewritten into
+                        // Anything older than the split template (_joy_ver6) is rewritten into
                         // player + joystick + camera, so existing games get the new file layout too.
-                        if (p.contains("Player Character Controller") && !p.contains("_joy_ver5")) {
+                        if (p.contains("Player Character Controller") && !p.contains("_joy_ver6")) {
                             write(pf, playerScriptObs());
                             writeModules(project);
-                        } else if (p.contains("_joy_ver5")) {
+                        } else if (p.contains("_joy_ver6")) {
                             writeModules(project);
                         }
                     } catch (IOException ignored) {

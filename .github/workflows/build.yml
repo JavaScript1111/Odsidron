@@ -50,9 +50,15 @@ jobs:
       - name: Verify starter project scripts are split (host test)
         shell: bash
         run: |
-          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src \
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I android/tests -I src \
               android/tests/test_project_templates.cpp /tmp/obsidian_core.o -o /tmp/test_project_templates -lm
           /tmp/test_project_templates
+      - name: Verify the starter project actually runs (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/tests \
+              android/tests/test_project_smoke.cpp /tmp/obsidian_core.o -o /tmp/test_project_smoke -lm
+          /tmp/test_project_smoke
       - name: Verify AI chat JSON (host test)
         shell: bash
         run: |

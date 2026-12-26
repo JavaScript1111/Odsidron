@@ -104,6 +104,12 @@ public:
     GraphicsSettings gfx;
     void loadGraphics();
     void saveGraphics();
+    // Scripting dialect for the open project: StudioLang::OBSIDRONIUM (default) or StudioLang::LUA.
+    // Both run on the same C runtime; see studio_lang.hpp. Stored in <project>/project.json.
+    int scriptLang = 0;
+    void loadProjectSettings();
+    void saveProjectSettings();
+    void reportScriptNotes();
     void applyGraphicsPreset(int preset);
     bool showColliders = true;
     bool showShadows = true;
