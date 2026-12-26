@@ -1,4 +1,4 @@
-name: Android Studio Build
+name: Obsidian Core Studio Build
 
 on:
   push:
@@ -12,11 +12,11 @@ permissions:
 
 jobs:
   android:
-    name: Android Studio APK (NDK Clang)
+    name: Obsidian Core Studio APK (NDK Clang)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify Android Studio theme contrast
+      - name: Verify Obsidian Core theme contrast
         run: python3 android/tests/test_theme.py
       - uses: actions/setup-java@v5
         with:
@@ -39,20 +39,176 @@ jobs:
             yes | "$SDKMANAGER" --licenses >/dev/null || true
             "$SDKMANAGER" 'ndk;27.2.12479018' 'cmake;3.22.1' 'platforms;android-35' 'build-tools;35.0.0'
           fi
+      - name: Verify AI example code compiles (host test)
+        shell: bash
+        run: |
+          gcc -O1 -std=gnu11 -DOBSIDIAN_LIBRARY_ONLY -DOBSIDIAN_EMBEDDED_RUNTIME \
+              -DOBSIDIAN_RUNTIME_PATH='"obsidronium_runtime.h"' -I src -c src/obsidian_core.c -o /tmp/obsidian_core.o
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src \
+              android/tests/test_ai_examples.cpp /tmp/obsidian_core.o -o /tmp/test_ai_examples -lm
+          /tmp/test_ai_examples
+      - name: Verify starter project scripts are split (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I android/tests -I src \
+              android/tests/test_project_templates.cpp /tmp/obsidian_core.o -o /tmp/test_project_templates -lm
+          /tmp/test_project_templates
+      - name: Verify the starter project actually runs (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/tests \
+              android/tests/test_project_smoke.cpp /tmp/obsidian_core.o -o /tmp/test_project_smoke -lm
+          /tmp/test_project_smoke
+      - name: Verify AI chat JSON (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src android/tests/test_ai_json.cpp -o /tmp/test_ai_json
+          /tmp/test_ai_json
+      - name: Verify 3D culling maths (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp android/tests/test_cull.cpp -o /tmp/test_cull
+          /tmp/test_cull
+      - name: Verify AI edit guards (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp android/tests/test_ai_guards.cpp -o /tmp/test_ai_guards
+          /tmp/test_ai_guards
+      - name: Verify mesh transform and vertex cache (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src android/tests/test_mesh_xform.cpp -o /tmp/test_mesh_xform -lm
+          /tmp/test_mesh_xform
+      - name: Verify animation clip model (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp -I src android/tests/test_animation.cpp -o /tmp/test_animation
+          /tmp/test_animation
       - name: Assemble APK
         working-directory: android
         shell: bash
         run: |
-          if ! gradle --no-daemon --parallel assembleDebug > android-build.log 2>&1; then
+          if ! gradle --no-daemon --parallel assembleRelease > android-build.log 2>&1; then
             message=$(grep -E '(^|[ :])error:|undefined reference|undefined symbol|FAILURE:|^e:' android-build.log | tail -c 3000 | tr '\r\n' '  ' || true)
             echo "::error file=android/app/build.gradle::${message}"
             tail -100 android-build.log
             exit 1
           fi
           tail -20 android-build.log
+      - name: Verify release APK signing
+        working-directory: android
+        shell: bash
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/apksigner" verify --verbose --print-certs "$apk" | tee /tmp/apksigner.txt
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" /tmp/apksigner.txt
+          grep -q "CN=Obsidian Core Studio" /tmp/apksigner.txt
+          if grep -qi "CN=Android Debug" /tmp/apksigner.txt; then
+            echo "::error file=${apk}::APK is signed with the shared Android debug key"
+            exit 1
+          fi
+          "$BT/aapt2" dump badging "$apk" | grep -E "^(package|sdkVersion|targetSdkVersion)"
+      - name: Verify the app does not request install-packages
+        working-directory: android
+        shell: bash
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          apk=app/build/outputs/apk/release/app-release.apk
+          perms=$("$BT/aapt2" dump permissions "$apk")
+          echo "$perms"
+          if echo "$perms" | grep -q "REQUEST_INSTALL_PACKAGES"; then
+            echo "::error file=${apk}::APK requests REQUEST_INSTALL_PACKAGES"
+            exit 1
+          fi
+      - name: Verify game archive bridge and script guard
+        working-directory: .
+        shell: bash
+        run: |
+          grep -q 'nativeCbSaveGame' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
+          grep -q 'nativeCbImportGame' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
+          grep -q 'nativeStudioGameResult' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
+          grep -q 'recoverAfterCrash' android/app/src/main/cpp/studio_app.cpp
+          grep -q 'obsidian_check' android/app/src/main/cpp/studio_app.cpp
+          grep -q 'installCrashHandler' android/app/src/main/cpp/native.cpp
+      - name: Verify AI chat and game HUD
+        working-directory: .
+        shell: bash
+        run: |
+          python3 android/tests/test_model_list.py
+          grep -q 'aiChatLog' android/app/src/main/cpp/studio_app.hpp
+          grep -q 'aiBuildMessages' android/app/src/main/cpp/studio_app.hpp
+          grep -q 'nativeCbAiChat' android/app/src/main/java/com/obsidiancore/studio/MainActivity.java
+          grep -q 'renderGameOverlay' android/app/src/main/cpp/studio_app.hpp
+      - name: Verify AI bridge (INTERNET permission)
+        working-directory: android
+        shell: bash
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          perms=$("$BT/aapt2" dump permissions app/build/outputs/apk/release/app-release.apk)
+          echo "$perms"
+          echo "$perms" | grep -q "android.permission.INTERNET"
+      - name: Verify native Obsidron engine is packaged
+        working-directory: android
+        shell: bash
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          ls -l "$apk"
+          line=$(unzip -l "$apk" | grep -E "lib/arm64-v8a/libobsidian_native.so$" || true)
+          if [ -z "${line}" ]; then
+            echo "::error file=${apk}::libobsidian_native.so missing from the APK"
+            unzip -l "$apk" | grep -E "lib/" || true
+            exit 1
+          fi
+          echo "${line}"
+      - name: Verify On-Device Standalone APK Builder
+        shell: bash
+        run: |
+          mkdir -p /tmp/apk_verify_classes /tmp/apk_verify_out
+          javac -cp "$ANDROID_HOME/platforms/android-35/android.jar" \
+            -d /tmp/apk_verify_classes \
+            android/app/src/main/java/com/obsidiancore/studio/ApkBuilder.java \
+            android/app/src/main/java/com/obsidiancore/studio/IconBuilder.java \
+            android/tests/VerifyApkBuilder.java
+          java -cp "/tmp/apk_verify_classes:$ANDROID_HOME/platforms/android-35/android.jar" \
+            com.obsidiancore.studio.VerifyApkBuilder \
+            android/app/build/outputs/apk/release/app-release.apk \
+            /tmp/apk_verify_out/SpaceDemo-standalone.apk
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/zipalign" -c -v 4 /tmp/apk_verify_out/SpaceDemo-standalone.apk | tail -5
+          "$BT/apksigner" verify /tmp/apk_verify_out/SpaceDemo-standalone.apk
+          "$BT/aapt2" dump badging /tmp/apk_verify_out/SpaceDemo-standalone.apk > /tmp/game_badging.txt || true
+          head -6 /tmp/game_badging.txt
+      - name: Verify exported APK identity (package, label, activity)
+        shell: bash
+        run: |
+          grep -q "package: name='com.obsidiancore.game.space_demo'" /tmp/game_badging.txt
+          grep -q "application-label:'Space Demo'" /tmp/game_badging.txt
+          grep -q "launchable-activity: name='com.obsidiancore.studio.GamePlayerActivity'" /tmp/game_badging.txt
+      - name: Verify exported APK version (versionName + versionCode)
+        shell: bash
+        run: |
+          grep -q "versionCode='42'" /tmp/game_badging.txt
+          grep -q "versionName='3.2.1'" /tmp/game_badging.txt
+      - name: Verify exported APK icon and assets
+        shell: bash
+        run: |
+          grep -qE "application-icon-[0-9]+:" /tmp/game_badging.txt
+          unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_project/main.obs"
+          unzip -l /tmp/apk_verify_out/SpaceDemo-standalone.apk | grep -q "assets/game_meta.json"
+      - name: Verify exported APK declares no install-packages
+        shell: bash
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          GAME_PERMS=$("$BT/aapt2" dump permissions /tmp/apk_verify_out/SpaceDemo-standalone.apk || true)
+          echo "$GAME_PERMS"
+          if echo "$GAME_PERMS" | grep -q "REQUEST_INSTALL_PACKAGES"; then
+            echo "::error::exported game APK inherits REQUEST_INSTALL_PACKAGES"
+            exit 1
+          fi
       - name: Package APK
-        run: mkdir -p dist && cp android/app/build/outputs/apk/debug/app-debug.apk dist/LuaC-Studio-debug.apk
+        run: mkdir -p dist && cp android/app/build/outputs/apk/release/app-release.apk dist/ObsidianCore-Studio-release.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: LuaC-Studio-Android-APK
-          path: dist/LuaC-Studio-debug.apk
+          name: ObsidianCore-Studio-APK
+          path: dist/ObsidianCore-Studio-release.apk
