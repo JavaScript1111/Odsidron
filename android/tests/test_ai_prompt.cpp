@@ -82,8 +82,25 @@ int main() {
     check(has(bridge, "GZIPInputStream"), "a gzipped answer is inflated");
     check(has(bridge, "optJSONObject(\"message\")"), "one JSON answer is parsed");
     check(has(bridge, "setConnectTimeout(15000)"), "a dead connection is dropped quickly");
-    check(has(bridge, "max_tokens\", 1500"), "the answer length is bounded");
+    check(has(bridge, "int maxTokens"), "the bridge takes the answer budget as an argument");
+    check(has(bridge, "body.put(\"max_tokens\", maxTokens > 0 ? maxTokens : 1500)"),
+          "the answer budget comes from the effort slider");
     check(!has(bridge, "nativeStudioAiStream("), "the bridge no longer pushes partial answers");
+
+    // Effort slider: four stops wired from the card to max_tokens and to the touch handler.
+    check(has(app, "kEffortTokens[] = {700, 1500, 2600, 4000}"),
+          "the effort stops map to answer budgets");
+    check(has(app, "void StudioApp::drawEffortCard"), "the card is drawn by the AI panel");
+    check(has(app, "drawEffortCard(rEffort"), "the AI panel actually shows the card");
+    check(has(app, "touchMode = 21"), "the thumb is draggable");
+    check(has(app, "setAiEffortFromX"), "dragging sets the effort");
+    check(has(app, "snapAiEffort"), "the value snaps to a stop when the finger lifts");
+    check(has(app, "callbacks.aiChat(aiKey, aiModel, aiBuildMessages(extraSystem), aiMaxTokens())"),
+          "the chosen effort reaches the request");
+
+    const std::string natives = readFile("android/app/src/main/cpp/native.cpp");
+    check(has(natives, "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V"),
+          "the JNI signature carries the budget");
 
     if (failures == 0) std::printf("ai prompt tests ok\n");
     return failures == 0 ? 0 : 1;

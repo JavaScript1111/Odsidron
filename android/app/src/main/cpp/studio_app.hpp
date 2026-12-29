@@ -38,8 +38,9 @@ struct StudioCallbacks {
     // OpenRouter chat: system = engine brief, user = the request. The answer comes back
     // through StudioApp::onAiResult().
     // messagesJson is a JSON array of {"role":"system|user|assistant","content":"..."}.
+    // maxTokens is the answer budget from the effort slider (studio_app.cpp, drawEffortCard).
     std::function<void(const std::string &key, const std::string &model,
-                       const std::string &messagesJson)> aiChat;
+                       const std::string &messagesJson, int maxTokens)> aiChat;
     std::function<void(const std::string &key)> aiListModels;
     std::function<void(const std::string &projectName)> saveGame;
     std::function<void()> importGame;
@@ -117,6 +118,19 @@ public:
     };
     std::vector<AiLine> aiLines;
     unsigned long long aiLinesKey = 0;
+    // Effort slider: 0..1 position, snapped to four stops (low / normal / high / max).
+    // Higher effort = longer answer budget, so slower and more expensive.
+    float aiEffortT = 0.3334f;
+    bool aiEffortActive = false;
+    Rect rEffortTrack;
+    int aiEffortStops() const { return 4; }
+    int aiEffort() const;
+    int aiMaxTokens() const;
+    void setAiEffortFromX(float px);
+    void snapAiEffort();
+    void drawEffortCard(const Rect &card, float pxSize);
+    void loadAiSettings();
+    void saveAiSettings();
     std::string aiBriefCache;
     int aiBriefLang = -1;
     std::string aiBriefProject;
@@ -443,6 +457,7 @@ private:
     void emitRoundRect(float x, float y, float w, float h, float rad, uint32_t col);
     void emitLine2D(float x0, float y0, float x1, float y1, float thick, uint32_t col);
     void emitCircle(float cx, float cy, float r, uint32_t col);
+    void emitTriangle(float x1, float y1, float x2, float y2, float x3, float y3, uint32_t col);
     void emitCircleOutline(float cx, float cy, float r, float thick, uint32_t col);
     void emitText(const std::string &txt, float x, float y, float pxSize, uint32_t col, float maxW = 0.0f);
     void emitTextCentered(const std::string &txt, const Rect &r, float pxSize, uint32_t col);

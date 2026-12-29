@@ -107,6 +107,7 @@ void StudioApp::init(const std::string &rootDir, const std::string &initialProjN
 
     applyFont(customFont, fontFamily);
     loadGraphics();
+    loadAiSettings();
     openProject(initialProjName, is3D);
     showProjectsTab = true;
 }
@@ -996,6 +997,15 @@ void StudioApp::emitRect(float x, float y, float w, float h, uint32_t col) {
     UiVertex a{x, y, u, u, col}, b{x + w, y, u, u, col}, c{x + w, y + h, u, u, col}, d{x, y + h, u, u, col};
     v.push_back(a); v.push_back(b); v.push_back(c);
     v.push_back(a); v.push_back(c); v.push_back(d);
+}
+
+void StudioApp::emitTriangle(float x1, float y1, float x2, float y2, float x3, float y3, uint32_t col) {
+    if (uiBatches.empty()) pushBatch(false, {});
+    auto &v = uiBatches.back().verts;
+    float u = 1.5f / StudioFont::kAtlasSize;
+    v.push_back({x1, y1, u, u, col});
+    v.push_back({x2, y2, u, u, col});
+    v.push_back({x3, y3, u, u, col});
 }
 
 void StudioApp::emitRectOutline(float x, float y, float w, float h, float t, uint32_t col) {
@@ -4340,6 +4350,131 @@ std::string StudioApp::aiBuildMessages(const std::string &extraSystem) {
     return json;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Effort slider (the card with the bolt, the title and the blue track).
+//
+// Looks like a phone settings control: rounded card, badge with a bolt, a blue title, the model
+// under it and a track whose filled part is accent blue with a white thumb. Dragging the thumb
+// shows a small bubble above it ("Speed 1.5x / More usage"), so the trade-off is visible while
+// moving instead of after the answer arrives. Tapping anywhere on the track jumps to that stop.
+// ---------------------------------------------------------------------------------------------
+static const char *kEffortNames[] = {"Low", "Normal", "High", "Very high"};
+static const char *kEffortSpeed[] = {"2.0x", "1.5x", "1.0x", "0.7x"};
+static const int kEffortTokens[] = {700, 1500, 2600, 4000};
+
+int StudioApp::aiEffort() const {
+    int stops = aiEffortStops();
+    int i = (int)std::lround(std::clamp(aiEffortT, 0.0f, 1.0f) * (float)(stops - 1));
+    return std::clamp(i, 0, stops - 1);
+}
+
+int StudioApp::aiMaxTokens() const { return kEffortTokens[aiEffort()]; }
+
+void StudioApp::setAiEffortFromX(float px) {
+    if (rEffortTrack.w <= 1.0f) return;
+    aiEffortT = std::clamp((px - rEffortTrack.x) / rEffortTrack.w, 0.0f, 1.0f);
+}
+
+void StudioApp::snapAiEffort() {
+    int stops = aiEffortStops();
+    aiEffortT = (float)aiEffort() / (float)(stops - 1);
+    saveAiSettings();
+}
+
+void StudioApp::loadAiSettings() {
+    std::ifstream in(projectsRoot + "/ai.json");
+    if (!in) return;
+    std::stringstream ss;
+    ss << in.rdbuf();
+    JsonVal j = MiniJson::parse(ss.str());
+    if (j.type != JsonVal::J_OBJ) return;
+    aiEffortT = std::clamp((float)j.d("effort", (double)aiEffortT), 0.0f, 1.0f);
+}
+
+void StudioApp::saveAiSettings() {
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "{\n  \"effort\": %.4f\n}\n", aiEffortT);
+    std::ofstream out(projectsRoot + "/ai.json", std::ios::trunc);
+    if (out) out << buf;
+}
+
+void StudioApp::drawEffortCard(const Rect &card, float pxSize) {
+    const float rad = 12.0f * density;
+    const int effort = aiEffort();
+    emitRoundRect(card.x, card.y, card.w, card.h, rad, Col::panel());
+    emitRoundRect(card.x, card.y, card.w, card.h, rad, StudioFont::rgba(255, 255, 255, 10));
+
+    // Badge with a bolt.
+    float badge = 30.0f * density;
+    Rect rBadge{card.x + 10.0f * density, card.y + 9.0f * density, badge, badge};
+    emitRoundRect(rBadge.x, rBadge.y, rBadge.w, rBadge.h, 8.0f * density, Col::btn());
+    {
+        float cx = rBadge.x + rBadge.w * 0.5f;
+        float cy = rBadge.y + rBadge.h * 0.5f;
+        float s = badge * 0.42f;
+        uint32_t bolt = Col::accent();
+        emitTriangle(cx + 0.10f * s, cy - 1.05f * s, cx - 0.62f * s, cy + 0.16f * s,
+                     cx - 0.02f * s, cy + 0.16f * s, bolt);
+        emitTriangle(cx - 0.10f * s, cy + 1.05f * s, cx + 0.62f * s, cy - 0.16f * s,
+                     cx + 0.02f * s, cy - 0.16f * s, bolt);
+    }
+
+    float titleX = rBadge.x + rBadge.w + 9.0f * density;
+    emitText(kEffortNames[effort], titleX, card.y + 8.0f * density, 11.0f * density,
+             Col::accent(), card.w - (titleX - card.x) - 44.0f * density);
+    std::string sub = aiModel.empty() ? std::string("no model") : aiModel;
+    if (sub.size() > 30) sub = sub.substr(0, 29) + "..";
+    emitText(sub + "  >", titleX, card.y + 24.0f * density, 7.4f * density, Col::muted(),
+             card.w - (titleX - card.x) - 12.0f * density);
+
+    // Refresh arrow on the right, like the screenshot's reset control.
+    float raX = card.x + card.w - 30.0f * density;
+    float raY = card.y + 12.0f * density;
+    emitCircleOutline(raX + 7.0f * density, raY + 7.0f * density, 6.0f * density,
+                      1.6f * density, Col::muted());
+    addHitBox({raX - 6.0f * density, raY - 6.0f * density, 26.0f * density, 26.0f * density},
+              [this]() { aiEffortT = 0.3334f; saveAiSettings(); });
+
+    // Track.
+    float trackH = 15.0f * density;
+    float trackY = card.y + card.h - trackH - 9.0f * density;
+    float trackX = card.x + 10.0f * density;
+    float trackW = card.w - 20.0f * density;
+    rEffortTrack = {trackX, trackY, trackW, trackH};
+    emitRoundRect(trackX, trackY, trackW, trackH, trackH * 0.5f, Col::btn());
+    float t = std::clamp(aiEffortT, 0.0f, 1.0f);
+    float fillW = std::max(trackH, trackW * t);
+    emitRoundRect(trackX, trackY, fillW, trackH, trackH * 0.5f, Col::accent());
+    // Three faint dots in the filled part, as in the reference.
+    for (int i = 0; i < 3; ++i) {
+        if (fillW < 46.0f * density) break;
+        emitCircle(trackX + 16.0f * density + (float)i * 9.0f * density,
+                   trackY + trackH * 0.5f, 1.3f * density, StudioFont::rgba(255, 255, 255, 120));
+    }
+    // Thumb.
+    float thumbR = std::max(9.0f * density, trackH * 0.62f);
+    float thumbX = std::clamp(trackX + trackW * t, trackX + thumbR * 0.5f, trackX + trackW - thumbR * 0.5f);
+    float thumbY = trackY + trackH * 0.5f;
+    emitCircle(thumbX, thumbY, thumbR + 1.0f * density, StudioFont::rgba(0, 0, 0, 60));
+    emitCircle(thumbX, thumbY, thumbR, StudioFont::rgba(255, 255, 255, 255));
+
+    // Bubble while dragging: what this setting costs.
+    if (aiEffortActive) {
+        float w = 132.0f * density;
+        float h = 34.0f * density;
+        float bx = std::clamp(thumbX - w * 0.5f, card.x, card.x + card.w - w);
+        float by = card.y - h - 4.0f * density;
+        emitRoundRect(bx, by, w, h, 9.0f * density, StudioFont::rgba(17, 24, 39, 245));
+        emitText(std::string("Speed ") + kEffortSpeed[effort], bx + 9.0f * density,
+                 by + 6.0f * density, 8.6f * density, StudioFont::rgba(255, 255, 255, 255),
+                 w - 18.0f * density);
+        emitText("More usage", bx + 9.0f * density, by + 19.0f * density, 7.4f * density,
+                 StudioFont::rgba(203, 213, 225, 255), w - 18.0f * density);
+    }
+    // Whole track is a hit area: tap to jump, drag the thumb to sweep.
+    addHitBox(rEffortTrack, [this]() {});
+}
+
 void StudioApp::aiRequest(const std::string &extraSystem) {
     if (!callbacks.aiChat) {
         aiBusy = false;
@@ -4347,7 +4482,7 @@ void StudioApp::aiRequest(const std::string &extraSystem) {
         return;
     }
     obsidianSetBreadcrumb("ai_chat");
-    callbacks.aiChat(aiKey, aiModel, aiBuildMessages(extraSystem));
+    callbacks.aiChat(aiKey, aiModel, aiBuildMessages(extraSystem), aiMaxTokens());
 }
 
 // Wraps the conversation and paints the visible page. Scrolling is measured in lines from
@@ -5224,6 +5359,10 @@ void StudioApp::buildModal() {
                    Col::btn(), Col::muted(), 7.2f * density, [this]() { aiClearChat(); });
             y += 23 * density;
 
+            Rect rEffort{box.x + pad, y, mw - pad * 2, 66.0f * density};
+            drawEffortCard(rEffort, 8.0f * density);
+            y += rEffort.h + 6.0f * density;
+
             float inputH = 30.0f * density;
             float buttonsH = 27.0f * density;
             float chatH = std::max(60.0f * density,
@@ -5806,6 +5945,7 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
         if (baseAct == 2 && touchMode == 14) { scrubTo(x0); return; }
         if (baseAct == 1 && touchMode == 14) { scrubTo(xs[spi]); touchMode = 0; return; }
         if (baseAct == 6 && touchMode == 14) { scrubTo(xs[spi]); return; }
+        if (baseAct == 3 && touchMode == 21) { aiEffortActive = false; touchMode = 0; return; }
         if (baseAct == 3 && touchMode == 14) { touchMode = 0; return; }
     }
 
@@ -5904,6 +6044,17 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
         dragAxis = -1;
         lastPinch = -1;
 
+        if (modal == ModalKind::AI && rEffortTrack.w > 1.0f) {
+            Rect hit{rEffortTrack.x - 8.0f * density, rEffortTrack.y - 12.0f * density,
+                     rEffortTrack.w + 16.0f * density, rEffortTrack.h + 24.0f * density};
+            if (hit.contains(x0, y0)) {
+                touchMode = 21;
+                aiEffortActive = true;
+                setAiEffortFromX(x0);
+                return;
+            }
+        }
+
         if (modal == ModalKind::SKY || modal == ModalKind::COLOR) {
             float wcx = rWheel.x + rWheel.w * 0.5f;
             float wcy = rWheel.y + rWheel.h * 0.5f;
@@ -5951,6 +6102,7 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
     }
 
     if (baseAct == 2) {
+        if (touchMode == 21) { setAiEffortFromX(x0); lastX = x0; lastY = y0; return; }
         if (touchMode == 12) { updateWheelHS(x0, y0, false); lastX = x0; lastY = y0; return; }
         if (touchMode == 13) { updateWheelVal(y0, false); lastX = x0; lastY = y0; return; }
         if (std::hypot(x0 - downX, y0 - downY) > 6.0f * density) moved = true;
@@ -5997,6 +6149,7 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
     }
 
     if (baseAct == 1 || baseAct == 3) {
+        if (touchMode == 21) { setAiEffortFromX(x0); snapAiEffort(); aiEffortActive = false; touchMode = 0; return; }
         if (touchMode == 12) { updateWheelHS(x0, y0, true); touchMode = 0; return; }
         if (touchMode == 13) { updateWheelVal(y0, true); touchMode = 0; return; }
         if (touchMode == 3 && moved) scene.saveToFile(currentProjectDir + "/scene.json");

@@ -928,3 +928,33 @@ newest message, the panel width, the font size or the busy marker changes.
 **No sound.** The assistant was never given audio output and still has none: answers are text only,
 nothing is spoken, recorded or played.
 
+### 28. Effort slider in the AI panel
+
+The AI panel now has the settings-style card from the reference: a rounded card with a bolt badge,
+the effort name in accent blue, the model under it, a refresh arrow on the right, and a track whose
+filled part is accent blue with a white thumb. Dragging the thumb shows a bubble above it
+("Speed 1.5x / More usage"), and tapping anywhere on the track jumps to that stop; the value snaps
+to the nearest stop when the finger lifts.
+
+The card is `StudioApp::drawEffortCard()` and it is not decoration - it sets the answer budget:
+
+| stop | label | speed hint | `max_tokens` |
+| --- | --- | --- | --- |
+| 0 | Low | 2.0x | 700 |
+| 1 | Normal | 1.5x | 1500 |
+| 2 | High | 1.0x | 2600 |
+| 3 | Very high | 0.7x | 4000 |
+
+- The position is a float (`aiEffortT`, default 0.3334 = Normal), persisted in `<projects>/ai.json`
+  next to `graphics.json`, and loaded when the studio starts.
+- It travels to the request as a fourth argument: `nativeCbAiChat(key, model, messages, int
+  maxTokens)` in Java and `(...;Ljava/lang/String;I)V` in the JNI signature, so `max_tokens` in the
+  OpenRouter body is `maxTokens` instead of a constant.
+- Dragging uses touch mode 21 (the timeline scrubber already owns 14): start on the track, update on
+  move, snap and save on release, and a cancelled gesture clears the bubble.
+- Two new drawing primitives made it possible without a new shader: `emitTriangle()` for the bolt and
+  the existing `emitRoundRect()` / `emitCircle()`.
+
+`android/tests/test_ai_prompt.cpp` (CI step **Verify the AI prompt budget**) pins the stop table, the
+wiring from the card to the request and the JNI signature.
+

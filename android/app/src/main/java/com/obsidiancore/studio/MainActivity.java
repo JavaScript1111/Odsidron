@@ -364,7 +364,7 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     }
 
     @SuppressWarnings("unused")
-    public void nativeCbAiChat(String key, String model, String messagesJson) {
+    public void nativeCbAiChat(String key, String model, String messagesJson, int maxTokens) {
         new Thread(() -> {
             HttpURLConnection conn = null;
             try {
@@ -374,7 +374,7 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
                         ? "deepseek/deepseek-chat-v3-0324:free" : model.trim());
                 body.put("messages", new JSONArray(messagesJson));
                 body.put("temperature", 0.25);
-                body.put("max_tokens", 1500);
+                body.put("max_tokens", maxTokens > 0 ? maxTokens : 1500);
                 // No streaming: one request, one answer. The studio shows "Thinking..." and then
                 // the whole reply, which is simpler and does not re-serialise a growing string
                 // on every token. gzip cuts the response roughly in half.
