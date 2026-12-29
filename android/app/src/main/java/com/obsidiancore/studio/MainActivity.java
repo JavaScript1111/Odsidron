@@ -319,7 +319,9 @@ public class MainActivity extends AppCompatActivity {
             prefs.edit().putInt("effort_stop", stop).apply();
             AgentRuntime.effortStop = stop;
             AgentRuntime.maxTokensOverride = EffortSliderView.tokensFor(stop);
+            updateEffortCardNote();
         });
+        updateEffortCardNote();
         box.addView(effortSlider, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         box.addView(sectionTitle("Local workspace"));
@@ -400,6 +402,7 @@ public class MainActivity extends AppCompatActivity {
             temperature = (temperature < 0.55f) ? 0.70f : (temperature < 0.85f ? 0.90f : 0.40f);
             prefs.edit().putFloat("temperature", temperature).apply();
             tempBtn.setText(String.format(Locale.US, "T:%.2f", temperature));
+            updateEffortCardNote();
         });
         coolBtn = smallBtn(coolDelayMs > 0 ? "Cool" : "Turbo", v -> {
             coolDelayMs = (coolDelayMs > 0) ? 0 : 2;
@@ -597,6 +600,15 @@ public class MainActivity extends AppCompatActivity {
     // -------------------------------------------------------------------------
     // Chat / Autonomous Agent Loop
     // -------------------------------------------------------------------------
+    /** Shows the temperature and budget the current settings really use under the model name. */
+    private void updateEffortCardNote() {
+        if (effortSlider == null) return;
+        int stop = prefs.getInt("effort_stop", 1);
+        float t = AgentRuntime.temperatureForEffort(stop, temperature);
+        effortSlider.setSamplingNote(String.format(Locale.US, "T %.2f \u00b7 %d tok", t,
+                EffortSliderView.tokensFor(stop)));
+    }
+
     private void applySavedEffort() {
         int stop = prefs.getInt("effort_stop", 1);
         AgentRuntime.effortStop = stop;

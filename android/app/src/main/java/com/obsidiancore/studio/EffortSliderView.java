@@ -43,6 +43,7 @@ final class EffortSliderView extends View {
     private final float density;
     private int stop;
     private String modelName = "local model";
+    private String samplingNote = "";
     private boolean dragging;
     private OnStopChanged listener;
 
@@ -60,6 +61,12 @@ final class EffortSliderView extends View {
             modelName = name;
             invalidate();
         }
+    }
+
+    /** Short line under the model name, e.g. "T 0.59 · 512 tokens", so a changed setting is visible. */
+    void setSamplingNote(String note) {
+        samplingNote = note == null ? "" : note;
+        invalidate();
     }
 
     int getStop() { return stop; }
@@ -111,7 +118,14 @@ final class EffortSliderView extends View {
         paint.setColor(MUTED);
         paint.setTextSize(dp(11));
         String sub = modelName.length() > 26 ? modelName.substring(0, 25) + ".." : modelName;
-        c.drawText(sub + "  >", textX, dp(38), paint);
+        String note = samplingNote.isEmpty() ? "" : "  " + samplingNote;
+        String full = sub + note + "  >";
+        float maxW = trackRight() - textX;
+        while (paint.measureText(full) > maxW && sub.length() > 6) {
+            sub = sub.substring(0, sub.length() - 1);
+            full = sub + ".." + note + "  >";
+        }
+        c.drawText(full, textX, dp(38), paint);
 
         // Track.
         float top = trackTop(), h = dp(15), left = trackLeft(), right = trackRight();
