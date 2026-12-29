@@ -73,6 +73,7 @@ final class AgentRuntime {
             + repoDesc + " (token: " + tokenPresent + ").\n"
             + "QUALITY & WORKFLOW:\n"
             + "- Think first if it helps, then answer concisely in the user's language.\n"
+            + "- Always answer the newest user message. Never repeat an earlier answer or a canned template.\n"
             + "- Work autonomously end-to-end: inspect files, make minimal clean edits, run tests/checks, and let changes auto-push.\n"
             + "- Write complete, idiomatic, bug-free code with proper edge-case & error handling; never leave TODOs or placeholders.\n"
             + "- Always read_file before editing existing code; use edit_file with exact context (write_new_file only for new files).\n"
@@ -133,6 +134,21 @@ final class AgentRuntime {
     }
 
     static volatile int maxTokensOverride = 512;
+    static volatile int effortStop = 1;
+
+    // The effort slider must change *how* the model answers, not only how long the answer
+    // may be: a low stop samples warmer (more variation), a high stop samples cooler and
+    // more deliberate. The floor never reaches greedy decoding, because greedy decoding
+    // returns the byte-identical reply for the same prompt.
+    private static final float[] EFFORT_TEMP_SCALE = {1.20f, 1.00f, 0.85f, 0.75f};
+
+    static float temperatureForEffort(int stop, float baseTemp) {
+        int idx = Math.max(0, Math.min(EFFORT_TEMP_SCALE.length - 1, stop));
+        float t = baseTemp * EFFORT_TEMP_SCALE[idx];
+        if (t < 0.30f) t = 0.30f;
+        if (t > 1.25f) t = 1.25f;
+        return t;
+    }
 
     void runTurn(String userMessage, String githubToken, RepoWorkspace ws,
                  String activeOwner, String activeRepo, String activeBranch,

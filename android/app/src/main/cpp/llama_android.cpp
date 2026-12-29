@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -20,9 +21,9 @@ llama_model *g_model = nullptr;
 llama_context *g_ctx = nullptr;
 llama_batch_ext *g_batch = nullptr;
 std::vector<llama_token> g_kvTokens;
-std::vector<llama_logit_bias> g_banThinkBias;
 bool g_modelHasThinkTag = false;
 int32_t g_nVocab = 0;
+std::atomic<uint32_t> g_seedCounter{0};
 
 std::string g_loadedPath;
 int g_nCtx = 2048;
@@ -59,7 +60,6 @@ void freeContextAndModelLocked() {
         g_model = nullptr;
     }
     g_kvTokens.clear();
-    g_banThinkBias.clear();
     g_modelHasThinkTag = false;
     g_nVocab = 0;
     g_loadedPath.clear();
@@ -77,28 +77,16 @@ void batchSetTokens(llama_batch_ext *batch, const llama_token *tokens, int32_t n
     }
 }
 
-void collectThinkSuppression(const llama_model *model) {
-    g_banThinkBias.clear();
+// Read-only inspection of the loaded model. Nothing is banned any more: the old
+// code pushed a -1e9 logit bias on the closing reasoning token, so a model that
+// opened a reasoning block could never close it and every reply collapsed into
+// the same truncated block.
+void probeModel(const llama_model *model) {
     const llama_vocab *vocab = llama_model_get_vocab(model);
     g_nVocab = llama_vocab_n_tokens(vocab);
     const char *tmpl = llama_model_chat_template(model, nullptr);
     g_modelHasThinkTag = (tmpl && (std::strstr(tmpl, "think") != nullptr || std::strstr(tmpl, "thought") != nullptr));
-
-    char buf[128];
-    for (int32_t id = 0; id < g_nVocab; ++id) {
-        int n = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, true);
-        if (n <= 0) continue;
-        std::string piece(buf, (size_t)n);
-        if (false && piece.find("<think>") != std::string::npos ||
-            piece.find("</think>") != std::string::npos ||
-            piece.find("<thought>") != std::string::npos ||
-            piece.find("<|thought|>") != std::string::npos ||
-            piece.find("<|begin_of_thought|>") != std::string::npos) {
-            g_banThinkBias.push_back({(llama_token)id, -1e9f});
-        }
-    }
-    LOGI("Think suppression: templateHasThink=%d, bannedTokens=%zu",
-         g_modelHasThinkTag ? 1 : 0, g_banThinkBias.size());
+    LOGI("Model probe: vocab=%d, templateHasThink=%d, bannedTokens=0", g_nVocab, g_modelHasThinkTag ? 1 : 0);
 }
 
 std::string formatChatPrompt(const llama_model *model, const std::vector<std::string> &roles, const std::vector<std::string> &contents) {
@@ -195,7 +183,7 @@ Java_com_obsidiancore_studio_LlamaEngine_nativeLoadModel(
     g_loadedPath = path;
     g_nCtx = ctxSz;
     g_nThreads = thr;
-    collectThinkSuppression(m);
+    probeModel(m);
 
     char desc[256]{};
     llama_model_desc(m, desc, sizeof(desc));
@@ -288,18 +276,37 @@ Java_com_obsidiancore_studio_LlamaEngine_nativeGenerate(
     auto sparams = llama_sampler_chain_default_params();
     sparams.no_perf = true;
     llama_sampler *smpl = llama_sampler_chain_init(sparams);
-    if (!g_banThinkBias.empty()) {
-        llama_sampler_chain_add(smpl, llama_sampler_init_logit_bias(
-            g_nVocab, (int32_t)g_banThinkBias.size(), g_banThinkBias.data()));
+
+    // 1) Anti-loop penalties (repeat / frequency / presence). This is the standard cure
+    //    for a model that keeps emitting the same phrase or the identical reply.
+    if (g_nVocab > 0) {
+        llama_sampler_chain_add(smpl, llama_sampler_init_penalties(g_nVocab, 96, 1.12f, 0.0f, 0.0f));
     }
-    if (temp <= 0.02f) {
+
+    // 2) A fresh seed for every request. With a fixed seed and a low temperature two
+    //    different prompts used to land on the exact same tokens.
+    uint32_t seed = (uint32_t)std::random_device{}();
+    seed ^= (uint32_t)std::chrono::steady_clock::now().time_since_epoch().count();
+    seed ^= (uint32_t)((++g_seedCounter) * 2654435761u);
+
+    const bool greedy = temp <= 0.02f;
+    const int topK = temp >= 0.85f ? 64 : 40;
+    if (greedy) {
         llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
     } else {
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(32));
-        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.90f, 1));
-        llama_sampler_chain_add(smpl, llama_sampler_init_min_p(0.06f, 1));
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_k(topK));
+        llama_sampler_chain_add(smpl, llama_sampler_init_top_p(0.92f, 1));
+        llama_sampler_chain_add(smpl, llama_sampler_init_min_p(0.05f, 1));
         llama_sampler_chain_add(smpl, llama_sampler_init_temp(temp));
-        llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+        llama_sampler_chain_add(smpl, llama_sampler_init_dist(seed));
+    }
+    LOGI("Sampling: temp=%.2f greedy=%d seed=%u topK=%d maxTokens=%d",
+         (double)temp, greedy ? 1 : 0, seed, greedy ? 0 : topK, (int)maxTokens);
+
+    // 3) Feed the tail of the prompt into the penalty sampler so the answer does not
+    //    simply echo the question back verbatim.
+    for (int i = std::max(0, (int)tokens.size() - 32); i < (int)tokens.size(); ++i) {
+        llama_sampler_accept(smpl, tokens[i]);
     }
 
     jclass cbCls = jCallback ? env->GetObjectClass(jCallback) : nullptr;

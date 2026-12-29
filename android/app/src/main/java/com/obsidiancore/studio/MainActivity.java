@@ -102,7 +102,7 @@ public class MainActivity extends AppCompatActivity {
     private String selectedModelName = "";
     private int nCtx = 2048;
     private int nThreads = 4;
-    private float temperature = 0.15f;
+    private float temperature = 0.70f;
     private int coolDelayMs = 0;
 
     private final ActivityResultLauncher<String[]> modelPicker =
@@ -122,7 +122,12 @@ public class MainActivity extends AppCompatActivity {
         int defaultThreads = Math.min(4, Math.max(2, Runtime.getRuntime().availableProcessors() / 2));
         nCtx = prefs.getInt("n_ctx", 2048);
         nThreads = prefs.getInt("n_threads", defaultThreads);
-        temperature = prefs.getFloat("temperature", 0.15f);
+        temperature = prefs.getFloat("temperature", 0.70f);
+        if (temperature < 0.25f) {
+            // Older builds shipped 0.15/0.0, which made the model replay the same answer.
+            temperature = 0.70f;
+            prefs.edit().putFloat("temperature", temperature).apply();
+        }
         coolDelayMs = prefs.getInt("cool_delay_ms", 0);
 
         if (!activeOwner.isEmpty() && !activeRepo.isEmpty()) {
@@ -312,6 +317,7 @@ public class MainActivity extends AppCompatActivity {
                 prefs.getInt("effort_stop", 1), prefs.getString("active_model_name", "local model"));
         effortSlider.setOnStopChanged(stop -> {
             prefs.edit().putInt("effort_stop", stop).apply();
+            AgentRuntime.effortStop = stop;
             AgentRuntime.maxTokensOverride = EffortSliderView.tokensFor(stop);
         });
         box.addView(effortSlider, new LinearLayout.LayoutParams(
@@ -390,7 +396,8 @@ public class MainActivity extends AppCompatActivity {
             threadsBtn.setText("Threads: " + nThreads);
         });
         tempBtn = smallBtn(String.format(Locale.US, "T:%.2f", temperature), v -> {
-            temperature = (temperature < 0.05f) ? 0.15f : (temperature < 0.30f ? 0.40f : 0.0f);
+            // 0.40 -> 0.70 -> 0.90 -> 0.40: every stop is genuinely non-greedy.
+            temperature = (temperature < 0.55f) ? 0.70f : (temperature < 0.85f ? 0.90f : 0.40f);
             prefs.edit().putFloat("temperature", temperature).apply();
             tempBtn.setText(String.format(Locale.US, "T:%.2f", temperature));
         });
@@ -591,7 +598,9 @@ public class MainActivity extends AppCompatActivity {
     // Chat / Autonomous Agent Loop
     // -------------------------------------------------------------------------
     private void applySavedEffort() {
-        AgentRuntime.maxTokensOverride = EffortSliderView.tokensFor(prefs.getInt("effort_stop", 1));
+        int stop = prefs.getInt("effort_stop", 1);
+        AgentRuntime.effortStop = stop;
+        AgentRuntime.maxTokensOverride = EffortSliderView.tokensFor(stop);
     }
 
     private void onSendOrStopClicked() {
@@ -616,9 +625,11 @@ public class MainActivity extends AppCompatActivity {
         showOrUpdateStatus("Thinking...");
 
         String token = ""; // GitHub removed
+        final float turnTemperature = AgentRuntime.temperatureForEffort(
+                AgentRuntime.effortStop, temperature);
         aiExec.execute(() -> {
             agent.runTurn(text, token, activeWorkspace, activeOwner, activeRepo, activeBranch,
-                8, temperature, coolDelayMs, true, new AgentRuntime.Listener() {
+                8, turnTemperature, coolDelayMs, true, new AgentRuntime.Listener() {
                 @Override
                 public void onStatus(String status) {
                     writingShown = false;

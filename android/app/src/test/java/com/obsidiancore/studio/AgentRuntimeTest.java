@@ -54,6 +54,24 @@ public class AgentRuntimeTest {
     }
 
     @Test
+    public void effortStopChangesSamplingAndNeverUsesGreedy() {
+        float prev = 0f;
+        for (int stop = 0; stop < 4; stop++) {
+            float t = AgentRuntime.temperatureForEffort(stop, 0.70f);
+            // greedy decoding (temp <= 0.02) returns the identical answer every time
+            assertTrue("stop " + stop + " must not be greedy", t > 0.02f);
+            assertTrue(t >= 0.30f && t <= 1.25f);
+            if (stop > 0) {
+                assertTrue("stop " + stop + " must sample cooler than " + (stop - 1), t < prev);
+            }
+            prev = t;
+        }
+        assertEquals(0.30f, AgentRuntime.temperatureForEffort(0, 0.01f), 1e-4f);
+        assertEquals(1.25f, AgentRuntime.temperatureForEffort(0, 4.00f), 1e-4f);
+        assertTrue(AgentRuntime.buildSystemPrompt(null, "no").contains("Never repeat an earlier answer"));
+    }
+
+    @Test
     public void executesToolsAndEnforcesSafetyGuard() throws Exception {
         File dir = tmp.newFolder("agent_repo");
         RepoWorkspace ws = new RepoWorkspace(dir);
