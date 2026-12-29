@@ -657,6 +657,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onStatus(String status) {
                     writingShown = false;
+                    streamActive = true; // a new step may stream again
                     runOnUiThread(() -> {
                         showOrUpdateStatus(status);
                         scrollToBottomIfFollowing();
@@ -694,7 +695,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onCodeMessage(String title, String lang, String code) {
                     writingShown = false;
-                    streamActive = false;
+                    endStreamBlock();
                     runOnUiThread(() -> {
                         clearStatusItem();
                         dropStreamItem();
@@ -706,7 +707,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onBlocked(String toolName, String reason) {
                     writingShown = false;
-                    streamActive = false;
+                    endStreamBlock();
                     runOnUiThread(() -> {
                         clearStatusItem();
                         dropStreamItem();
@@ -718,7 +719,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onAssistantMessage(String message) {
                     writingShown = false;
-                    streamActive = false;
+                    endStreamBlock();
                     runOnUiThread(() -> {
                         clearStatusItem();
                         ChatAdapter.Item item = new ChatAdapter.Item(
@@ -736,7 +737,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onError(String error) {
                     writingShown = false;
-                    streamActive = false;
+                    endStreamBlock();
                     runOnUiThread(() -> {
                         clearStatusItem();
                         dropStreamItem();
@@ -756,6 +757,7 @@ public class MainActivity extends AppCompatActivity {
 
             runOnUiThread(() -> {
                 aiBusy = false;
+                endStreamBlock();
                 sendStopBtn.setText("Send");
             });
         });
@@ -786,6 +788,12 @@ public class MainActivity extends AppCompatActivity {
                   .replace("<thought>", "").replace("</thought>", "")
                   .replace("<tool_call>", "").replace("</tool_call>", "")
                   .replace("<|im_start|>", "").replace("<|im_end|>", "");
+    }
+
+    /** Ends the current streamed block: no more tokens go into it and its buffer is dropped. */
+    private void endStreamBlock() {
+        streamActive = false;
+        synchronized (streamBuf) { streamBuf.setLength(0); }
     }
 
     /** Removes the half-streamed raw text once the turn is parsed into a real message. */
