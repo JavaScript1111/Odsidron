@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -70,9 +69,6 @@ struct SceneNode {
     std::string skyPreset = "Day";
     uint32_t skyTopColor = 0xFF1E6EC4;
     uint32_t skyBotColor = 0xFF8CC4F2;
-    std::string skyTexture;            // equirect panorama in assets/, empty = gradient sky
-    float skyTextureRotation = 0.0f;   // degrees, rotates the panorama
-    float skyTextureMix = 1.0f;        // 0 = gradient only, 1 = full texture
     std::string texturePath;
     std::string modelPath;
     int modelAnimIndex = 0;
@@ -100,9 +96,6 @@ struct SceneNode {
     bool isScript() const { return className == "Script" || className == "LocalScript"; }
     bool isUi() const { return className == "TextLabel" || className == "Frame"; }
     bool isGroup() const { return className == "Folder" || className == "Model"; }
-    // Roblox-style rule: only real instances (parts, meshes, lights, cameras) can be
-    // keyframed. Folders/Models and services are containers and never animate themselves.
-    bool canAnimate() const { return is3DNode() && !isGroup(); }
 
     std::string shape() const {
         if (className == "Wedge" || className == "WedgePart") return "Wedge";
@@ -268,49 +261,9 @@ struct AnimKeyframe {
     float sx = 2, sy = 2, sz = 2;
 };
 
-// Shared keyframe interpolation used by every animation container.
-inline void animSampleFrames(const std::vector<AnimKeyframe> &frames, bool loop, float timeSec, SceneNode &dst) {
-    if (frames.empty()) return;
-    float dur = std::max(0.05f, frames.back().t);
-    float t = loop ? std::fmod(std::max(0.0f, timeSec), dur) : std::clamp(timeSec, 0.0f, dur);
-    if (frames.size() == 1 || t <= frames.front().t) {
-        const auto &f = frames.front();
-        dst.posX = f.px; dst.posY = f.py; dst.posZ = f.pz;
-        dst.rotX = f.rx; dst.rotY = f.ry; dst.rotZ = f.rz;
-        dst.sizeX = std::max(0.1f, f.sx); dst.sizeY = std::max(0.1f, f.sy); dst.sizeZ = std::max(0.1f, f.sz);
-        return;
-    }
-    if (t >= frames.back().t) {
-        const auto &f = frames.back();
-        dst.posX = f.px; dst.posY = f.py; dst.posZ = f.pz;
-        dst.rotX = f.rx; dst.rotY = f.ry; dst.rotZ = f.rz;
-        dst.sizeX = std::max(0.1f, f.sx); dst.sizeY = std::max(0.1f, f.sy); dst.sizeZ = std::max(0.1f, f.sz);
-        return;
-    }
-    for (size_t i = 0; i + 1 < frames.size(); ++i) {
-        const auto &a = frames[i];
-        const auto &b = frames[i + 1];
-        if (t >= a.t && t <= b.t) {
-            float span = std::max(1e-4f, b.t - a.t);
-            float u = (t - a.t) / span;
-            dst.posX = a.px + (b.px - a.px) * u;
-            dst.posY = a.py + (b.py - a.py) * u;
-            dst.posZ = a.pz + (b.pz - a.pz) * u;
-            dst.rotX = a.rx + (b.rx - a.rx) * u;
-            dst.rotY = a.ry + (b.ry - a.ry) * u;
-            dst.rotZ = a.rz + (b.rz - a.rz) * u;
-            dst.sizeX = std::max(0.1f, a.sx + (b.sx - a.sx) * u);
-            dst.sizeY = std::max(0.1f, a.sy + (b.sy - a.sy) * u);
-            dst.sizeZ = std::max(0.1f, a.sz + (b.sz - a.sz) * u);
-            return;
-        }
-    }
-}
-
 struct AnimClip {
     std::string name = "anim";
     bool loop = true;
-    int fps = 30;
     std::vector<AnimKeyframe> frames;
 
     float duration() const {
@@ -325,14 +278,47 @@ struct AnimClip {
     }
 
     void sample(float timeSec, SceneNode &dst) const {
-        animSampleFrames(frames, loop, timeSec, dst);
+        if (frames.empty()) return;
+        float dur = duration();
+        float t = loop ? std::fmod(std::max(0.0f, timeSec), dur) : std::clamp(timeSec, 0.0f, dur);
+        if (frames.size() == 1 || t <= frames.front().t) {
+            const auto &f = frames.front();
+            dst.posX = f.px; dst.posY = f.py; dst.posZ = f.pz;
+            dst.rotX = f.rx; dst.rotY = f.ry; dst.rotZ = f.rz;
+            dst.sizeX = std::max(0.1f, f.sx); dst.sizeY = std::max(0.1f, f.sy); dst.sizeZ = std::max(0.1f, f.sz);
+            return;
+        }
+        if (t >= frames.back().t) {
+            const auto &f = frames.back();
+            dst.posX = f.px; dst.posY = f.py; dst.posZ = f.pz;
+            dst.rotX = f.rx; dst.rotY = f.ry; dst.rotZ = f.rz;
+            dst.sizeX = std::max(0.1f, f.sx); dst.sizeY = std::max(0.1f, f.sy); dst.sizeZ = std::max(0.1f, f.sz);
+            return;
+        }
+        for (size_t i = 0; i + 1 < frames.size(); ++i) {
+            const auto &a = frames[i];
+            const auto &b = frames[i + 1];
+            if (t >= a.t && t <= b.t) {
+                float span = std::max(1e-4f, b.t - a.t);
+                float u = (t - a.t) / span;
+                dst.posX = a.px + (b.px - a.px) * u;
+                dst.posY = a.py + (b.py - a.py) * u;
+                dst.posZ = a.pz + (b.pz - a.pz) * u;
+                dst.rotX = a.rx + (b.rx - a.rx) * u;
+                dst.rotY = a.ry + (b.ry - a.ry) * u;
+                dst.rotZ = a.rz + (b.rz - a.rz) * u;
+                dst.sizeX = std::max(0.1f, a.sx + (b.sx - a.sx) * u);
+                dst.sizeY = std::max(0.1f, a.sy + (b.sy - a.sy) * u);
+                dst.sizeZ = std::max(0.1f, a.sz + (b.sz - a.sz) * u);
+                return;
+            }
+        }
     }
 
     std::string toJson() const {
         std::ostringstream os;
         os << "{\"name\":" << MiniJson::esc(name)
            << ",\"loop\":" << (loop ? "true" : "false")
-           << ",\"fps\":" << std::clamp(fps, 1, 240)
            << ",\"duration\":" << duration()
            << ",\"keyframes\":[";
         for (size_t i = 0; i < frames.size(); ++i) {
@@ -363,7 +349,6 @@ struct AnimClip {
         out = AnimClip{};
         out.name = j.s("name", "anim");
         out.loop = j.bl("loop", true);
-        out.fps = std::clamp((int)j.d("fps", 30.0), 1, 240);
         if (const JsonVal *kf = j.get("keyframes"); kf && kf->type == JsonVal::J_ARR) {
             for (const auto &it : kf->arr) {
                 AnimKeyframe k;
@@ -376,215 +361,6 @@ struct AnimClip {
         }
         out.sortFrames();
         return true;
-    }
-};
-
-// ---------------------------------------------------------------------------
-// Roblox-style animation document: one clip owns a list of per-instance tracks.
-// Every track targets exactly one animatable instance (part / mesh / light /
-// camera). Folders, Models and services are containers and are never tracks.
-// ---------------------------------------------------------------------------
-struct AnimTrack {
-    std::string nodeId;    // stable scene id (preferred lookup)
-    std::string nodeName;  // fallback lookup for older files / renamed imports
-    std::vector<AnimKeyframe> keys;
-
-    float endTime() const { return keys.empty() ? 0.0f : keys.back().t; }
-
-    void sortKeys() {
-        std::sort(keys.begin(), keys.end(), [](const AnimKeyframe &a, const AnimKeyframe &b) {
-            return a.t < b.t;
-        });
-    }
-
-    const AnimKeyframe *keyNear(float t, float eps = 0.06f) const {
-        for (const auto &k : keys) if (std::fabs(k.t - t) <= eps) return &k;
-        return nullptr;
-    }
-
-    // Adds the keyframe, or overwrites the one already sitting on that time.
-    bool upsert(const AnimKeyframe &kf, float eps = 0.05f) {
-        for (auto &k : keys) {
-            if (std::fabs(k.t - kf.t) <= eps) { k = kf; sortKeys(); return true; }
-        }
-        keys.push_back(kf);
-        sortKeys();
-        return false;
-    }
-
-    bool removeNear(float t, float eps = 0.25f) {
-        int best = -1;
-        float bestDist = 1e9f;
-        for (size_t i = 0; i < keys.size(); ++i) {
-            float d = std::fabs(keys[i].t - t);
-            if (d < bestDist) { bestDist = d; best = (int)i; }
-        }
-        if (best < 0) return false;
-        if (bestDist > eps && keys.size() > 1) return false;
-        keys.erase(keys.begin() + best);
-        return true;
-    }
-
-    static AnimKeyframe capture(const SceneNode &n, float t) {
-        return {t, n.posX, n.posY, n.posZ, n.rotX, n.rotY, n.rotZ, n.sizeX, n.sizeY, n.sizeZ};
-    }
-
-    void sample(float t, SceneNode &dst) const { animSampleFrames(keys, false, t, dst); }
-
-    std::string keysJson() const {
-        std::ostringstream os;
-        os << "[";
-        for (size_t i = 0; i < keys.size(); ++i) {
-            const auto &f = keys[i];
-            if (i) os << ",";
-            os << "{\"t\":" << f.t
-               << ",\"px\":" << f.px << ",\"py\":" << f.py << ",\"pz\":" << f.pz
-               << ",\"rx\":" << f.rx << ",\"ry\":" << f.ry << ",\"rz\":" << f.rz
-               << ",\"sx\":" << f.sx << ",\"sy\":" << f.sy << ",\"sz\":" << f.sz << "}";
-        }
-        os << "]";
-        return os.str();
-    }
-
-    std::string toJson() const {
-        std::ostringstream os;
-        os << "{\"node\":" << MiniJson::esc(nodeId)
-           << ",\"name\":" << MiniJson::esc(nodeName)
-           << ",\"keys\":" << keysJson() << "}";
-        return os.str();
-    }
-};
-
-struct AnimDoc {
-    std::string name = "anim";
-    bool loop = true;
-    int fps = 30;          // frame rate the timeline is quantised to
-    std::vector<AnimTrack> tracks;
-    float length = 0.0f;   // editor-controlled minimum duration (timeline length)
-
-    float frameStep() const { return 1.0f / (float)std::clamp(fps, 1, 240); }
-    // Snap a scrub position / captured key onto the clip frame grid.
-    float snap(float t) const { return std::max(0.0f, std::round(t / frameStep()) * frameStep()); }
-    int frameCount() const { return (int)std::lround(duration() * (float)std::max(1, fps)); }
-
-    float duration() const {
-        float d = length;
-        for (const auto &t : tracks) d = std::max(d, t.endTime());
-        return d <= 0.0f ? 0.0f : d;
-    }
-    bool empty() const { return tracks.empty(); }
-
-    AnimTrack *findTrack(const std::string &nodeId) {
-        if (nodeId.empty()) return nullptr;
-        for (auto &t : tracks) if (t.nodeId == nodeId) return &t;
-        return nullptr;
-    }
-    const AnimTrack *findTrack(const std::string &nodeId) const {
-        if (nodeId.empty()) return nullptr;
-        for (const auto &t : tracks) if (t.nodeId == nodeId) return &t;
-        return nullptr;
-    }
-    int trackIndex(const std::string &nodeId) const {
-        for (size_t i = 0; i < tracks.size(); ++i) if (tracks[i].nodeId == nodeId) return (int)i;
-        return -1;
-    }
-    AnimTrack &ensureTrack(const SceneNode &n) {
-        if (AnimTrack *t = findTrack(n.id)) {
-            t->nodeName = n.name;
-            return *t;
-        }
-        AnimTrack t;
-        t.nodeId = n.id;
-        t.nodeName = n.name;
-        tracks.push_back(std::move(t));
-        return tracks.back();
-    }
-    void dropTrack(const std::string &nodeId) {
-        tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
-                                    [&](const AnimTrack &t) { return t.nodeId == nodeId; }),
-                     tracks.end());
-    }
-    void sortTracksByName() {
-        std::sort(tracks.begin(), tracks.end(), [](const AnimTrack &a, const AnimTrack &b) {
-            return a.nodeName < b.nodeName;
-        });
-    }
-
-    std::string toJson() const {
-        std::ostringstream os;
-        os << "{\"name\":" << MiniJson::esc(name)
-           << ",\"loop\":" << (loop ? "true" : "false")
-           << ",\"fps\":" << std::clamp(fps, 1, 240)
-           << ",\"length\":" << duration()
-           << ",\"tracks\":[";
-        for (size_t i = 0; i < tracks.size(); ++i) {
-            if (i) os << ",";
-            os << tracks[i].toJson();
-        }
-        os << "]}";
-        return os.str();
-    }
-
-    bool saveToFile(const std::string &path) const {
-        std::ofstream f(path, std::ios::binary | std::ios::trunc);
-        if (!f) return false;
-        f << toJson();
-        return f.good();
-    }
-
-    static bool parse(const std::string &text, AnimDoc &out) {
-        JsonVal j = MiniJson::parse(text);
-        if (j.type != JsonVal::J_OBJ) return false;
-        out = AnimDoc{};
-        out.name = j.s("name", "anim");
-        out.loop = j.bl("loop", true);
-        out.fps = std::clamp((int)j.d("fps", 30.0), 1, 240);
-        out.length = std::max(0.0f, (float)j.d("length", 0.0));
-
-        auto readKeys = [](const JsonVal &arr, AnimTrack &tr) {
-            if (arr.type != JsonVal::J_ARR) return;
-            for (const auto &it : arr.arr) {
-                AnimKeyframe k;
-                k.t = (float)it.d("t", 0.0);
-                k.px = (float)it.d("px", 0.0); k.py = (float)it.d("py", 0.0); k.pz = (float)it.d("pz", 0.0);
-                k.rx = (float)it.d("rx", 0.0); k.ry = (float)it.d("ry", 0.0); k.rz = (float)it.d("rz", 0.0);
-                k.sx = (float)it.d("sx", 2.0); k.sy = (float)it.d("sy", 2.0); k.sz = (float)it.d("sz", 2.0);
-                tr.keys.push_back(k);
-            }
-            tr.sortKeys();
-        };
-
-        if (const JsonVal *trs = j.get("tracks"); trs && trs->type == JsonVal::J_ARR) {
-            for (const auto &it : trs->arr) {
-                AnimTrack tr;
-                tr.nodeId = it.s("node", "");
-                tr.nodeName = it.s("name", "Part");
-                const JsonVal *keys = it.get("keys");
-                if (!keys) keys = it.get("keyframes");
-                if (keys) readKeys(*keys, tr);
-                if (!tr.keys.empty()) out.tracks.push_back(std::move(tr));
-            }
-        }
-        // Legacy single-track clips ("keyframes" at the root) still load: they become
-        // one track without a node id and get applied to whatever owns the clip.
-        if (out.tracks.empty()) {
-            const JsonVal *legacy = j.get("keyframes");
-            if (legacy && legacy->type == JsonVal::J_ARR) {
-                AnimTrack tr;
-                tr.nodeName = "Owner";
-                readKeys(*legacy, tr);
-                if (!tr.keys.empty()) out.tracks.push_back(std::move(tr));
-            }
-        }
-        return true;
-    }
-
-    static bool loadFromFile(const std::string &path, AnimDoc &out) {
-        std::ifstream f(path, std::ios::binary);
-        if (!f) return false;
-        std::ostringstream ss;
-        ss << f.rdbuf();
-        return parse(ss.str(), out);
     }
 };
 
@@ -700,21 +476,6 @@ public:
         }
         return nullptr;
     }
-    // Older projects (and hand-written scene.json) can lack the Environment node entirely. Then
-    // the Sky dialog had nothing to write to - the sky simply could not be changed. This creates
-    // it with the default daytime values, so the sky always exists in the files.
-    bool ensureEnvironment() {
-        if (findEnvironment()) return false;
-        SceneNode env = makeNode(genId(), "Environment", "Environment");
-        env.expanded = false;
-        env.clockTime = 14.0f;
-        env.skyTopColor = 0xFF1E6EC4;
-        env.skyBotColor = 0xFF8CC4F2;
-        env.skyPreset = "Day";
-        root.children.push_back(std::move(env));
-        return true;
-    }
-
     SceneNode *findEnvironment() {
         for (auto &c : root.children) {
             if (c.className == "Environment" || c.className == "Lighting") return &c;
@@ -858,54 +619,6 @@ public:
         return sc;
     }
 
-    // Fast node transform. transformVert() below calls sin/cos on every vertex, and a sphere is
-    // a few thousand vertices rebuilt every frame, so the rotation matrix is baked once per node
-    // and reused for all of them. The rotation order matches transformVert: Rz * Ry * Rx.
-    struct Xform {
-        float m[9];
-        float px, py, pz;
-    };
-
-    static void mul33(const float *a, const float *b, float *out) {
-        for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 3; ++c) {
-                out[r * 3 + c] = a[r * 3 + 0] * b[0 * 3 + c] +
-                                 a[r * 3 + 1] * b[1 * 3 + c] +
-                                 a[r * 3 + 2] * b[2 * 3 + c];
-            }
-        }
-    }
-
-    static Xform makeXform(const SceneNode &n) {
-        constexpr float kDeg = 3.14159265f / 180.0f;
-        float rx = n.rotX * kDeg, ry = n.rotY * kDeg, rz = n.rotZ * kDeg;
-        float cx = std::cos(rx), sx = std::sin(rx);
-        float cy = std::cos(ry), sy = std::sin(ry);
-        float cz = std::cos(rz), sz = std::sin(rz);
-        float mx[9] = {1, 0, 0, 0, cx, -sx, 0, sx, cx};
-        float my[9] = {cy, 0, sy, 0, 1, 0, -sy, 0, cy};
-        float mz[9] = {cz, -sz, 0, sz, cz, 0, 0, 0, 1};
-        float tmp[9], out[9];
-        mul33(my, mx, tmp);
-        mul33(mz, tmp, out);
-        Xform x;
-        for (int i = 0; i < 9; ++i) x.m[i] = out[i];
-        x.px = n.posX; x.py = n.posY; x.pz = n.posZ;
-        return x;
-    }
-
-    static Vec3f xformPoint(const Xform &x, float lx, float ly, float lz) {
-        return {x.px + x.m[0] * lx + x.m[1] * ly + x.m[2] * lz,
-                x.py + x.m[3] * lx + x.m[4] * ly + x.m[5] * lz,
-                x.pz + x.m[6] * lx + x.m[7] * ly + x.m[8] * lz};
-    }
-
-    // World-space bounding radius of a node, used for frustum culling.
-    static float boundRadius(const SceneNode &n) {
-        float hx = n.sizeX * 0.5f, hy = n.sizeY * 0.5f, hz = n.sizeZ * 0.5f;
-        return std::sqrt(hx * hx + hy * hy + hz * hz) + 0.01f;
-    }
-
     static Vec3f transformVert(const SceneNode &part, float lx, float ly, float lz) {
         constexpr float kDeg = 3.14159265f / 180.0f;
         float rx = part.rotX * kDeg, ry = part.rotY * kDeg, rz = part.rotZ * kDeg;
@@ -927,14 +640,8 @@ public:
         return {part.posX + lx, part.posY + ly, part.posZ + lz};
     }
 
-    // Graphics quality: primitive tessellation multiplier (0.5 = low, 1.5 = high).
-    static inline float meshDetailScale = 1.0f;
-
     static void appendPartMesh(const SceneNode &part, std::vector<MeshVertex> &out,
                                float uvU0 = 0.0f, float uvV0 = 0.0f, float uvU1 = 1.0f, float uvV1 = 1.0f) {
-        // One transform for the whole part: thousands of vertices, six trig calls.
-        const Xform xf = makeXform(part);
-        auto tv = [&xf](float lx, float ly, float lz) { return xformPoint(xf, lx, ly, lz); };
         float hx = part.sizeX * 0.5f, hy = part.sizeY * 0.5f, hz = part.sizeZ * 0.5f;
         if (part.className == "Plane") hy = std::max(0.05f, hy);
         uint8_t r = (part.argbColor >> 16) & 0xFF;
@@ -971,14 +678,13 @@ public:
             emitQuadUV(a0, 0.0f, 1.0f, a1, 1.0f, 1.0f, a2, 1.0f, 0.0f, a3, 0.0f, 0.0f);
         };
 
-        int segs = (int)std::lround((float)part.segments * meshDetailScale);
-        segs = std::clamp(segs, 6, 96);
+        int segs = std::clamp(part.segments, 6, 64);
 
         if (part.className == "Wedge" || part.className == "WedgePart") {
             Vec3f v[6] = {
-                tv( -hx, -hy, -hz), tv(  hx, -hy, -hz),
-                tv(  hx, -hy,  hz), tv( -hx, -hy,  hz),
-                tv( -hx,  hy,  hz), tv(  hx,  hy,  hz)
+                transformVert(part, -hx, -hy, -hz), transformVert(part,  hx, -hy, -hz),
+                transformVert(part,  hx, -hy,  hz), transformVert(part, -hx, -hy,  hz),
+                transformVert(part, -hx,  hy,  hz), transformVert(part,  hx,  hy,  hz)
             };
             emitQuad(v[0], v[1], v[2], v[3]);
             emitQuad(v[3], v[2], v[5], v[4]);
@@ -993,7 +699,7 @@ public:
             int slices = segs;
             constexpr float kPi = 3.14159265f;
             auto pt = [&](float phi, float theta) {
-                return tv(
+                return transformVert(part,
                     std::cos(phi) * std::cos(theta) * hx,
                     std::sin(phi) * hy,
                     std::cos(phi) * std::sin(theta) * hz);
@@ -1015,15 +721,15 @@ public:
 
         if (part.className == "Cylinder") {
             constexpr float kTwoPi = 6.28318530f;
-            Vec3f topC = tv( 0, hy, 0);
-            Vec3f botC = tv( 0, -hy, 0);
+            Vec3f topC = transformVert(part, 0, hy, 0);
+            Vec3f botC = transformVert(part, 0, -hy, 0);
             for (int i = 0; i < segs; ++i) {
                 float f0 = (float)i / segs, f1 = (float)(i + 1) / segs;
                 float a0 = kTwoPi * f0, a1 = kTwoPi * f1;
-                Vec3f b0 = tv( std::cos(a0) * hx, -hy, std::sin(a0) * hz);
-                Vec3f b1 = tv( std::cos(a1) * hx, -hy, std::sin(a1) * hz);
-                Vec3f t0 = tv( std::cos(a0) * hx,  hy, std::sin(a0) * hz);
-                Vec3f t1 = tv( std::cos(a1) * hx,  hy, std::sin(a1) * hz);
+                Vec3f b0 = transformVert(part, std::cos(a0) * hx, -hy, std::sin(a0) * hz);
+                Vec3f b1 = transformVert(part, std::cos(a1) * hx, -hy, std::sin(a1) * hz);
+                Vec3f t0 = transformVert(part, std::cos(a0) * hx,  hy, std::sin(a0) * hz);
+                Vec3f t1 = transformVert(part, std::cos(a1) * hx,  hy, std::sin(a1) * hz);
                 emitQuadUV(b0, f0, 1.0f, b1, f1, 1.0f, t1, f1, 0.0f, t0, f0, 0.0f);
                 emitTriUV(topC, 0.5f, 0.5f, t1, 0.5f + 0.5f * std::cos(a1), 0.5f + 0.5f * std::sin(a1),
                           t0, 0.5f + 0.5f * std::cos(a0), 0.5f + 0.5f * std::sin(a0));
@@ -1061,9 +767,9 @@ public:
                 float dl = std::sqrt(dot3(d, d));
                 if (dl > 1e-6f) {
                     Vec3f p = Vec3f{qx, qy, qz} + d * (rad / dl);
-                    return tv( p.x, p.y, p.z);
+                    return transformVert(part, p.x, p.y, p.z);
                 }
-                return tv( lx, ly, lz);
+                return transformVert(part, lx, ly, lz);
             };
             auto emitGridFace = [&](int axis, float sign) {
                 const auto &us = (axis == 0) ? zs : xs;
@@ -1092,10 +798,10 @@ public:
         }
 
         Vec3f v[8] = {
-            tv( -hx, -hy, -hz), tv(  hx, -hy, -hz),
-            tv(  hx,  hy, -hz), tv( -hx,  hy, -hz),
-            tv( -hx, -hy,  hz), tv(  hx, -hy,  hz),
-            tv(  hx,  hy,  hz), tv( -hx,  hy,  hz)
+            transformVert(part, -hx, -hy, -hz), transformVert(part,  hx, -hy, -hz),
+            transformVert(part,  hx,  hy, -hz), transformVert(part, -hx,  hy, -hz),
+            transformVert(part, -hx, -hy,  hz), transformVert(part,  hx, -hy,  hz),
+            transformVert(part,  hx,  hy,  hz), transformVert(part, -hx,  hy,  hz)
         };
         emitQuad(v[7], v[6], v[2], v[3]);
         emitQuad(v[0], v[1], v[5], v[4]);
@@ -1189,9 +895,6 @@ private:
            << ",\"skyPreset\":" << MiniJson::esc(n.skyPreset)
            << ",\"skyTopColor\":" << (int32_t)n.skyTopColor
            << ",\"skyBotColor\":" << (int32_t)n.skyBotColor
-           << ",\"skyTexture\":" << MiniJson::esc(n.skyTexture)
-           << ",\"skyTextureRotation\":" << n.skyTextureRotation
-           << ",\"skyTextureMix\":" << n.skyTextureMix
            << ",\"texturePath\":" << MiniJson::esc(n.texturePath)
            << ",\"modelPath\":" << MiniJson::esc(n.modelPath)
            << ",\"modelAnimIndex\":" << n.modelAnimIndex
@@ -1237,9 +940,6 @@ private:
         n.skyPreset = j.s("skyPreset", "Day");
         n.skyTopColor = (uint32_t)(int64_t)j.d("skyTopColor", (double)(int32_t)0xFF1E6EC4);
         n.skyBotColor = (uint32_t)(int64_t)j.d("skyBotColor", (double)(int32_t)0xFF8CC4F2);
-        n.skyTexture = j.s("skyTexture", "");
-        n.skyTextureRotation = (float)j.d("skyTextureRotation", 0.0);
-        n.skyTextureMix = std::clamp((float)j.d("skyTextureMix", 1.0), 0.0f, 1.0f);
         n.texturePath = j.s("texturePath", "");
         n.modelPath = j.s("modelPath", "");
         n.modelAnimIndex = (int)j.d("modelAnimIndex", 0);

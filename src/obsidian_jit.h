@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: MIT - Obsidronium engine, see LICENSE */
 #ifndef OBSIDIAN_JIT_H
 #define OBSIDIAN_JIT_H
 

@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: MIT - Obsidronium engine, see LICENSE */
 #ifdef OBSIDIAN_EMBEDDED_RUNTIME
 /* Runtime feature-test macros must precede every system header on macOS. */
 #include "obsidronium_runtime.h"

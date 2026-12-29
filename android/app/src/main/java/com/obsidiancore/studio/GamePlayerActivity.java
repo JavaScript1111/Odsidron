@@ -90,34 +90,43 @@ public class GamePlayerActivity extends AppCompatActivity implements Choreograph
         hideSystemBars();
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
 
-        String projName = "Game";
-        boolean is3D = true;
+        // Two entry points: an exported game APK (assets/game_project) or an
+        // in-app project launched from the Studio engine tab (intent extras).
+        String extraProject = getIntent().getStringExtra("project_name");
+        String extraRoot = getIntent().getStringExtra("projects_root");
+        boolean fromExtras = extraProject != null && !extraProject.isEmpty()
+            && extraRoot != null && !extraRoot.isEmpty();
+
+        String projName = fromExtras ? extraProject : "Game";
+        boolean is3D = fromExtras ? getIntent().getBooleanExtra("is_3d", true) : true;
         String buildId = "1";
-        File runtimeRoot = new File(getFilesDir(), "game_runtime");
+        File runtimeRoot = fromExtras ? new File(extraRoot) : new File(getFilesDir(), "game_runtime");
 
-        try {
-            AssetManager am = getAssets();
-            JSONObject meta = new JSONObject(readAssetText(am, "game_meta.json"));
-            projName = meta.optString("projectName", "Game");
-            is3D = meta.optBoolean("is3D", true);
-            buildId = meta.optString("buildId", "1");
+        if (!fromExtras) {
+            try {
+                AssetManager am = getAssets();
+                JSONObject meta = new JSONObject(readAssetText(am, "game_meta.json"));
+                projName = meta.optString("projectName", "Game");
+                is3D = meta.optBoolean("is3D", true);
+                buildId = meta.optString("buildId", "1");
 
-            File projDir = new File(runtimeRoot, projName);
-            File stamp = new File(projDir, ".build_id");
-            boolean needExtract = !projDir.isDirectory() || !stamp.isFile();
-            if (!needExtract) {
-                try (InputStream in = new java.io.FileInputStream(stamp)) {
-                    byte[] b = in.readAllBytes();
-                    if (!buildId.equals(new String(b, StandardCharsets.UTF_8))) needExtract = true;
+                File projDir = new File(runtimeRoot, projName);
+                File stamp = new File(projDir, ".build_id");
+                boolean needExtract = !projDir.isDirectory() || !stamp.isFile();
+                if (!needExtract) {
+                    try (InputStream in = new java.io.FileInputStream(stamp)) {
+                        byte[] b = in.readAllBytes();
+                        if (!buildId.equals(new String(b, StandardCharsets.UTF_8))) needExtract = true;
+                    }
                 }
-            }
-            if (needExtract) {
-                copyAssetTree(am, "game_project", projDir);
-                try (FileOutputStream out = new FileOutputStream(stamp)) {
-                    out.write(buildId.getBytes(StandardCharsets.UTF_8));
+                if (needExtract) {
+                    copyAssetTree(am, "game_project", projDir);
+                    try (FileOutputStream out = new FileOutputStream(stamp)) {
+                        out.write(buildId.getBytes(StandardCharsets.UTF_8));
+                    }
                 }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
 
         float density = getResources().getDisplayMetrics().density;
@@ -169,10 +178,6 @@ public class GamePlayerActivity extends AppCompatActivity implements Choreograph
     @Override
     public void doFrame(long frameTimeNanos) {
         if (!runningLoop) return;
-        // Post the next frame FIRST. nativeVulkanDraw() blocks inside present until the next
-        // vertical sync, and posting the callback after that point schedules it for the sync
-        // after the one we just missed - which pins the whole app to 30 Hz on a 60 Hz screen.
-        Choreographer.getInstance().postFrameCallback(this);
         float dt = 0.016f;
         if (lastFrameNs != 0L) {
             dt = Math.max(0.001f, Math.min(0.05f, (frameTimeNanos - lastFrameNs) / 1_000_000_000.0f));
@@ -180,6 +185,7 @@ public class GamePlayerActivity extends AppCompatActivity implements Choreograph
         lastFrameNs = frameTimeNanos;
         nativePlayerStep(dt);
         if (surfaceReady) nativeVulkanDraw();
+        Choreographer.getInstance().postFrameCallback(this);
     }
 
     private final class PlayerSurfaceView extends SurfaceView implements SurfaceHolder.Callback {

@@ -1,11 +1,5 @@
-// SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #define STB_TRUETYPE_IMPLEMENTATION
-#include "ai_guards.hpp"
-#include "ai_prompt.hpp"
-#include "studio_cull.hpp"
-#include "studio_lang.hpp"
 #include "studio_app.hpp"
-#include "ai_examples.hpp"
 #include "obsidian_core.h"
 #include "third_party/stb_image.h"
 #include <algorithm>
@@ -106,8 +100,6 @@ void StudioApp::init(const std::string &rootDir, const std::string &initialProjN
     prefCustomFontPath = customFont;
 
     applyFont(customFont, fontFamily);
-    loadGraphics();
-    loadAiSettings();
     openProject(initialProjName, is3D);
     showProjectsTab = true;
 }
@@ -123,7 +115,6 @@ void StudioApp::initPlayer(const std::string &rootDir, const std::string &projNa
     prefLineNumbers = false;
     prefCustomFontPath.clear();
     applyFont("", 0);
-    loadGraphics();
     openProject(projName, is3D);
     showProjectsTab = false;
     activeScript.clear();
@@ -192,269 +183,11 @@ int StudioApp::ensureTextureTile(const std::string &relPath) {
 
 void StudioApp::applyNodeTexture(const std::string &nodeId, const std::string &relPath) {
     if (auto *n = scene.findById(nodeId)) {
-        // The Environment node accepts a panorama instead of a surface texture.
-        if (n->className == "Environment") {
-            n->skyTexture = relPath;
-            loadSkyTexture(relPath);
-            scene.saveToFile(currentProjectDir + "/scene.json");
-            return;
-        }
         n->texturePath = relPath;
         if (!relPath.empty()) ensureTextureTile(relPath);
         scene.saveToFile(currentProjectDir + "/scene.json");
         appendOutput("Texture applied to " + n->name, Col::muted());
     }
-}
-
-// Loads an equirectangular panorama and resamples it to 1024x512 RGBA for the GPU.
-bool StudioApp::loadSkyTexture(const std::string &relPath) {
-    skyLoadedPath = relPath;
-    skyRgba.clear();
-    skyW = 0;
-    skyH = 0;
-    skyVersion++;
-    if (relPath.empty() || currentProjectDir.empty()) return false;
-    std::string full = currentProjectDir + "/" + relPath;
-    int w = 0, h = 0, comp = 0;
-    unsigned char *pix = stbi_load(full.c_str(), &w, &h, &comp, 4);
-    if (!pix || w <= 0 || h <= 0) {
-        if (pix) stbi_image_free(pix);
-        appendOutput("Sky texture could not be decoded: " + relPath, Col::red());
-        return false;
-    }
-    const int tw = 1024, th = 512;
-    skyRgba.assign((size_t)tw * (size_t)th * 4, 0);
-    for (int py = 0; py < th; ++py) {
-        float sy = ((float)py + 0.5f) / (float)th * (float)(h - 1);
-        int y0 = (int)sy;
-        int y1 = std::min(h - 1, y0 + 1);
-        float fy = sy - (float)y0;
-        for (int px = 0; px < tw; ++px) {
-            float sx = ((float)px + 0.5f) / (float)tw * (float)(w - 1);
-            int x0 = (int)sx;
-            int x1 = std::min(w - 1, x0 + 1);
-            float fx = sx - (float)x0;
-            size_t dst = ((size_t)py * (size_t)tw + (size_t)px) * 4;
-            for (int c = 0; c < 4; ++c) {
-                float v00 = pix[((size_t)y0 * (size_t)w + (size_t)x0) * 4 + (size_t)c];
-                float v10 = pix[((size_t)y0 * (size_t)w + (size_t)x1) * 4 + (size_t)c];
-                float v01 = pix[((size_t)y1 * (size_t)w + (size_t)x0) * 4 + (size_t)c];
-                float v11 = pix[((size_t)y1 * (size_t)w + (size_t)x1) * 4 + (size_t)c];
-                float v = (v00 * (1.0f - fx) + v10 * fx) * (1.0f - fy) +
-                          (v01 * (1.0f - fx) + v11 * fx) * fy;
-                skyRgba[dst + (size_t)c] = (uint8_t)std::clamp((int)std::lround(v), 0, 255);
-            }
-        }
-    }
-    stbi_image_free(pix);
-    skyW = tw;
-    skyH = th;
-    skyVersion++;
-    appendOutput("Sky texture loaded: " + relPath, Col::muted());
-    return true;
-}
-
-// Builds the screen-space sky: either the 6-vertex colour gradient or a panorama grid
-// whose UVs come from the view ray of every grid vertex (true equirectangular mapping,
-// so the image pans correctly while orbiting the camera).
-void StudioApp::applyGraphicsPreset(int preset) {
-    gfx.preset = preset;
-    switch (preset) {
-        case 0:  // performance
-            gfx.shadowMode = 1; gfx.shadowStrength = 0.8f; gfx.meshDetail = 0;
-            gfx.cullDistance = 45.0f; gfx.skyDetail = 0; gfx.gridInGame = false;
-            break;
-        case 1:  // balanced
-            gfx.shadowMode = 1; gfx.shadowStrength = 1.0f; gfx.meshDetail = 1;
-            gfx.cullDistance = 0.0f; gfx.skyDetail = 1; gfx.gridInGame = true;
-            break;
-        case 2:  // quality
-            gfx.shadowMode = 2; gfx.shadowStrength = 1.0f; gfx.meshDetail = 2;
-            gfx.cullDistance = 0.0f; gfx.skyDetail = 2; gfx.gridInGame = true;
-            break;
-        default:
-            break;
-    }
-    saveGraphics();
-}
-
-void StudioApp::loadGraphics() {
-    gfx = GraphicsSettings();
-    std::ifstream in(projectsRoot + "/graphics.json");
-    if (in) {
-        std::stringstream ss;
-        ss << in.rdbuf();
-        JsonVal j = MiniJson::parse(ss.str());
-        if (j.type == JsonVal::J_OBJ) {
-            gfx.preset = std::clamp((int)j.d("preset", gfx.preset), 0, 3);
-            gfx.shadowMode = std::clamp((int)j.d("shadowMode", gfx.shadowMode), 0, 2);
-            gfx.shadowStrength = std::clamp((float)j.d("shadowStrength", gfx.shadowStrength), 0.0f, 1.0f);
-            gfx.meshDetail = std::clamp((int)j.d("meshDetail", gfx.meshDetail), 0, 2);
-            gfx.cullDistance = std::max(0.0f, (float)j.d("cullDistance", gfx.cullDistance));
-            gfx.skyDetail = std::clamp((int)j.d("skyDetail", gfx.skyDetail), 0, 2);
-            if (j.get("gridInGame")) gfx.gridInGame = j.bl("gridInGame", gfx.gridInGame);
-            if (j.get("showGrid")) showGrid = j.bl("showGrid", showGrid);
-            if (j.get("showFps")) gfx.showFps = j.bl("showFps", gfx.showFps);
-            if (j.get("showConsole")) gfx.showConsole = j.bl("showConsole", gfx.showConsole);
-        }
-    }
-    StudioScene::meshDetailScale = gfx.meshDetail == 0 ? 0.5f : (gfx.meshDetail == 2 ? 1.5f : 1.0f);
-}
-
-void StudioApp::saveGraphics() {
-    char buf[512];
-    std::snprintf(buf, sizeof(buf),
-                  "{\n  \"preset\": %d,\n  \"shadowMode\": %d,\n  \"shadowStrength\": %.2f,\n"
-                  "  \"meshDetail\": %d,\n  \"cullDistance\": %.1f,\n  \"skyDetail\": %d,\n"
-                  "  \"gridInGame\": %s,\n  \"showGrid\": %s,\n  \"showFps\": %s,\n  \"showConsole\": %s\n}\n",
-                  gfx.preset, gfx.shadowMode, gfx.shadowStrength, gfx.meshDetail,
-                  gfx.cullDistance, gfx.skyDetail, gfx.gridInGame ? "true" : "false",
-                  showGrid ? "true" : "false",
-                  gfx.showFps ? "true" : "false", gfx.showConsole ? "true" : "false");
-    std::ofstream out(projectsRoot + "/graphics.json", std::ios::trunc);
-    if (out) out << buf;
-    StudioScene::meshDetailScale = gfx.meshDetail == 0 ? 0.5f : (gfx.meshDetail == 2 ? 1.5f : 1.0f);
-}
-
-// Per-project settings live in <project>/project.json so the choice travels with the game.
-void StudioApp::loadProjectSettings() {
-    scriptLang = StudioLang::OBSIDRONIUM;
-    if (currentProjectDir.empty()) return;
-    std::ifstream in(currentProjectDir + "/project.json");
-    if (!in) return;
-    std::stringstream ss;
-    ss << in.rdbuf();
-    JsonVal j = MiniJson::parse(ss.str());
-    if (j.type != JsonVal::J_OBJ) return;
-    std::string lang = j.s("language", "");
-    if (lang == "lua" || lang == "Lua") scriptLang = StudioLang::LUA;
-    else if (lang == "obsidronium" || lang == "Obsidronium") scriptLang = StudioLang::OBSIDRONIUM;
-    else scriptLang = std::clamp((int)j.d("language", 0), 0, 1);
-}
-
-void StudioApp::saveProjectSettings() {
-    if (currentProjectDir.empty()) return;
-    char buf[256];
-    std::snprintf(buf, sizeof(buf), "{\n  \"language\": \"%s\"\n}\n",
-                  scriptLang == StudioLang::LUA ? "lua" : "obsidronium");
-    std::ofstream out(currentProjectDir + "/project.json", std::ios::trunc);
-    if (out) out << buf;
-}
-
-// Non-blocking advice printed when a game starts: variables that look shared but are not.
-void StudioApp::reportScriptNotes() {
-    if (currentProjectDir.empty()) return;
-    int printed = 0;
-    for (const auto &rel : listScriptFiles()) {
-        std::ifstream in(currentProjectDir + "/" + rel, std::ios::binary);
-        if (!in) continue;
-        std::stringstream ss;
-        ss << in.rdbuf();
-        for (const auto &is : StudioLang::fileLocalIssues(ss.str())) {
-            if (printed >= 4) return;
-            appendOutput(rel + ": line " + std::to_string(is.line) + ": " + is.text, Col::muted());
-            ++printed;
-        }
-    }
-    if (printed > 0) {
-        appendOutput("Tip: modules share plain globals only - see scripts/camera.obs in a new project.",
-                     Col::muted());
-    }
-}
-
-void StudioApp::buildSkyGeometry(const Rect &vp) {
-    skyVerts.clear();
-    const SceneNode *env = scene.environment();
-    std::string texPath = env ? env->skyTexture : std::string();
-    float rot = env ? env->skyTextureRotation : 0.0f;
-    const float atlasUv = 1.5f / (float)StudioFont::kAtlasSize;
-    if (!texPath.empty() && skyLoadedPath != texPath) loadSkyTexture(texPath);
-    skyTextureActive = !texPath.empty() && skyW > 0 && !skyRgba.empty();
-
-    if (!skyTextureActive) {
-        uint32_t cTop = StudioFont::rgba((uint8_t)(std::clamp(skyTop[0], 0.0f, 1.0f) * 255.0f),
-                                        (uint8_t)(std::clamp(skyTop[1], 0.0f, 1.0f) * 255.0f),
-                                        (uint8_t)(std::clamp(skyTop[2], 0.0f, 1.0f) * 255.0f));
-        uint32_t cBot = StudioFont::rgba((uint8_t)(std::clamp(skyBot[0], 0.0f, 1.0f) * 255.0f),
-                                        (uint8_t)(std::clamp(skyBot[1], 0.0f, 1.0f) * 255.0f),
-                                        (uint8_t)(std::clamp(skyBot[2], 0.0f, 1.0f) * 255.0f));
-        skyVerts.push_back({vp.x, vp.y, atlasUv, atlasUv, cTop});
-        skyVerts.push_back({vp.x + vp.w, vp.y, atlasUv, atlasUv, cTop});
-        skyVerts.push_back({vp.x + vp.w, vp.y + vp.h, atlasUv, atlasUv, cBot});
-        skyVerts.push_back({vp.x, vp.y, atlasUv, atlasUv, cTop});
-        skyVerts.push_back({vp.x + vp.w, vp.y + vp.h, atlasUv, atlasUv, cBot});
-        skyVerts.push_back({vp.x, vp.y + vp.h, atlasUv, atlasUv, cBot});
-        return;
-    }
-
-    int NX = 32, NY = 16;
-    if (gfx.skyDetail == 0) { NX = 12; NY = 6; }
-    else if (gfx.skyDetail >= 2) { NX = 48; NY = 24; }
-    const uint32_t white = StudioFont::rgba(255, 255, 255, 255);
-    float cx = vp.x + vp.w * 0.5f, cy = vp.y + vp.h * 0.5f;
-    float focal = std::max(1.0f, focalLen);
-    auto dirAt = [&](float sx, float sy, float &u, float &v) {
-        float nx = (sx - cx) / focal;
-        float ny = (cy - sy) / focal;
-        Vec3f d = norm3(fwd + right * nx + up * ny);
-        u = 0.5f + std::atan2(d.x, d.z) / 6.2831853f + rot / 360.0f;
-        v = 0.5f + std::asin(std::clamp(d.y, -1.0f, 1.0f)) / 3.14159265f;
-        v = 1.0f - v;   // v=0 is the top row of the panorama (zenith)
-    };
-    for (int j = 0; j < NY; ++j) {
-        float y0 = vp.y + vp.h * (float)j / (float)NY;
-        float y1 = vp.y + vp.h * (float)(j + 1) / (float)NY;
-        for (int i = 0; i < NX; ++i) {
-            float x0 = vp.x + vp.w * (float)i / (float)NX;
-            float x1 = vp.x + vp.w * (float)(i + 1) / (float)NX;
-            float ua, va, ub, vb, uc, vc, ud, vd;
-            dirAt(x0, y0, ua, va);
-            dirAt(x1, y0, ub, vb);
-            dirAt(x1, y1, uc, vc);
-            dirAt(x0, y1, ud, vd);
-            // Keep U continuous inside a quad so the seam does not streak.
-            if (ub - ua > 0.5f) ub -= 1.0f; else if (ub - ua < -0.5f) ub += 1.0f;
-            if (uc - ua > 0.5f) uc -= 1.0f; else if (uc - ua < -0.5f) uc += 1.0f;
-            if (ud - ua > 0.5f) ud -= 1.0f; else if (ud - ua < -0.5f) ud += 1.0f;
-            skyVerts.push_back({x0, y0, ua, va, white});
-            skyVerts.push_back({x1, y0, ub, vb, white});
-            skyVerts.push_back({x1, y1, uc, vc, white});
-            skyVerts.push_back({x0, y0, ua, va, white});
-            skyVerts.push_back({x1, y1, uc, vc, white});
-            skyVerts.push_back({x0, y1, ud, vd, white});
-        }
-    }
-}
-
-// Records a keyframe for `n` at the playhead. This is what makes "scrub to 1.14s, drag
-// the part, scrub back to 0" behave like a real animation editor.
-void StudioApp::animSetTime(float t) {
-    animPlaying = false;
-    animTime = std::max(0.0f, activeAnim.snap(t));
-    animApplyActive(animTime);
-}
-
-// Moving a part that has no track yet must not make t=0 jump to the new pose:
-// snapshot the pose the part had before the edit as the key at 0.
-void StudioApp::animPrimeTrack(SceneNode &n) {
-    if (!showAnimator || activeAnimFile.empty() || !animAutoKey) return;
-    if (!n.canAnimate()) return;
-    if (activeAnim.findTrack(n.id)) return;
-    AnimTrack &tr = activeAnim.ensureTrack(n);
-    tr.upsert(AnimTrack::capture(n, 0.0f));
-    animTrackIdx = std::max(0, activeAnim.trackIndex(n.id));
-}
-
-void StudioApp::animAutoKeyFor(SceneNode &n) {
-    if (!showAnimator || activeAnimFile.empty() || !animAutoKey) return;
-    if (!n.canAnimate()) return;
-    float t = activeAnim.snap(animTime);
-    AnimTrack &tr = activeAnim.ensureTrack(n);
-    tr.upsert(AnimTrack::capture(n, t));
-    animTrackIdx = std::max(0, activeAnim.trackIndex(n.id));
-    // Dragging fires this on every touch move; the file is flushed from step() instead of
-    // hitting the disk dozens of times per second.
-    animAutoKeyDirty = true;
 }
 
 GltfModelAsset *StudioApp::getOrLoadGltf(const std::string &relPath) {
@@ -524,26 +257,12 @@ void StudioApp::syncOrientation() {
 void StudioApp::openProject(const std::string &projName, bool is3D) {
     stopSim();
     saveActiveScript();
-    if (animAutoKeyDirty) {
-        animAutoKeyDirty = false;
-        animSaveActive();
-    }
-    // Export sheet defaults follow the project that is open.
-    exportSettings = ExportSettings{};
-    exportSettingsInit = false;
-    skyLoadedPath.clear();
-    skyRgba.clear();
-    skyW = skyH = 0;
-    skyVersion++;
-    skyVerts.clear();
-    gamePointers.clear();
     openScripts.clear();
     activeScript.clear();
     showProjectsTab = false;
     activeRibbon = RibbonTab::HOME;
     currentProjectName = projName;
     currentProjectDir = projectsRoot + "/" + projName;
-    loadProjectSettings();
     currentIs3D = is3D;
     selectedId.clear();
     multiSelectMode = false;
@@ -559,10 +278,6 @@ void StudioApp::openProject(const std::string &projName, bool is3D) {
     showAnimator = false;
     activeAnimFile.clear();
     animTargetNodeId.clear();
-    activeAnim = AnimDoc{};
-    animTrackIdx = 0;
-    animDocCache.clear();
-    lastAutoScrollSelection.clear();
     gltfCache.clear();
     texAtlasRgba.clear();
     texAtlasPaths.clear();
@@ -570,7 +285,6 @@ void StudioApp::openProject(const std::string &projName, bool is3D) {
 
     if (is3D) {
         scene = StudioScene::loadOrCreate(currentProjectDir);
-        if (scene.ensureEnvironment()) scene.saveToFile(currentProjectDir + "/scene.json");
         if (auto *ws = scene.findService("World3D")) {
             if (!ws->children.empty()) selectedId = ws->children[0].id;
         }
@@ -591,37 +305,6 @@ void StudioApp::openProject(const std::string &projName, bool is3D) {
         appendOutput("Loaded 2D Obsidronium project: " + projName, Col::muted());
     }
     syncOrientation();
-    recoverAfterCrash();
-}
-
-// Called after a project is opened: if the previous session died during Play, put the
-// files the AI touched back and report the crash log written by the signal handler.
-void StudioApp::recoverAfterCrash() {
-    if (playerOnly || currentProjectDir.empty()) return;
-    std::string lock = currentProjectDir + "/.play_lock";
-    {
-        std::ifstream lockFile(lock);
-        if (lockFile) {
-            lockFile.close();
-            std::remove(lock.c_str());
-            int restored = restoreAiBackups(false);
-            appendOutput("The previous Play session ended unexpectedly.", Col::red());
-            if (restored > 0)
-                appendOutput("Rolled the AI changes back (" + std::to_string(restored) +
-                                 " file(s)) so the project starts again.", Col::green());
-            else
-                appendOutput("Check the scripts by hand - no AI backup was found.", Col::muted());
-        }
-    }
-    std::string crashLog = projectsRoot + "/crash.log";
-    std::ifstream log(crashLog);
-    if (log) {
-        std::string line, all;
-        while (std::getline(log, line) && all.size() < 600) all += line + "\n";
-        log.close();
-        std::remove(crashLog.c_str());
-        if (!all.empty()) appendOutput("Crash log: " + all, Col::red());
-    }
 }
 
 void StudioApp::dispose() {
@@ -681,24 +364,6 @@ void StudioApp::saveActiveScript() {
 void StudioApp::startSim() {
     saveActiveScript();
     if (runningLua) stopSim();
-    // A syntax error inside any script would be fed straight to the native JIT: refuse
-    // to start instead of risking a hard fault inside compiled code.
-    std::string scriptErr;
-    if (!validateScripts(scriptErr)) {
-        appendOutput("Play cancelled - " + scriptErr, Col::red());
-        if (!playerOnly) {
-            appendOutput("Fix that file, or use AI then Undo AI to go back one step.", Col::muted());
-            aiStatus = scriptErr;
-            modal = ModalKind::AI;
-        }
-        return;
-    }
-    if (!playerOnly) reportScriptNotes();
-    if (!playerOnly && !currentProjectDir.empty()) {
-        std::ofstream lock(currentProjectDir + "/.play_lock", std::ios::trunc);
-        lock << "play";
-    }
-    obsidianSetBreadcrumb("play");
     if (currentIs3D) {
         scene.saveToFile(currentProjectDir + "/scene.json");
         prePlaySceneJson = scene.toJson();
@@ -711,12 +376,10 @@ void StudioApp::startSim() {
         return;
     }
     if (err) obsidian_free(err);
-    gamePointers.clear();
     runningLua = true;
     showProjectsTab = false;
     activeScript.clear();
     last2DFrameJson.clear();
-    last2DFrameVal = JsonVal();
     syncOrientation();
     computeLayout();
     obsidian_project_set_viewport(g_obsidianProj, (int)std::max(64.0f, rViewport.w), (int)std::max(64.0f, rViewport.h));
@@ -724,26 +387,20 @@ void StudioApp::startSim() {
 }
 
 void StudioApp::stopSim() {
-    if (!playerOnly && !currentProjectDir.empty())
-        std::remove((currentProjectDir + "/.play_lock").c_str());
     if (g_obsidianProj) {
         obsidian_project_close(g_obsidianProj);
         g_obsidianProj = nullptr;
     }
     bool wasRun = runningLua;
-    gamePointers.clear();
     runningLua = false;
     if (currentIs3D) {
         last2DFrameJson.clear();
-        last2DFrameVal = JsonVal();
         if (!prePlaySceneJson.empty()) {
             JsonVal j = MiniJson::parse(prePlaySceneJson);
             if (j.type == JsonVal::J_OBJ && j.get("root")) {
                 std::ofstream out(currentProjectDir + "/scene.json", std::ios::binary | std::ios::trunc);
                 if (out) out << prePlaySceneJson;
                 scene = StudioScene::loadOrCreate(currentProjectDir);
-                if (currentIs3D && scene.ensureEnvironment())
-                    scene.saveToFile(currentProjectDir + "/scene.json");
             }
             prePlaySceneJson.clear();
         }
@@ -812,22 +469,7 @@ void StudioApp::execCommand(const std::string &cmd) {
 
 void StudioApp::step(float dt) {
     gltfLiveAnimTime += dt;
-    gameTime += dt;
-    ++fpsFrameCount;
-    fpsAccum += dt;
-    if (fpsAccum >= 0.25f) {
-        fpsValue = (float)fpsFrameCount / fpsAccum;
-        fpsFrameCount = 0;
-        fpsAccum = 0.0f;
-    }
-    animAutoKeySaveTimer += dt;
-    if (animAutoKeyDirty && animAutoKeySaveTimer > 0.3f) {
-        animAutoKeyDirty = false;
-        animAutoKeySaveTimer = 0.0f;
-        animSaveActive();
-    }
     if (runningLua && g_obsidianProj) {
-        obsidianSetBreadcrumb("play_frame");
         obsidian_project_set_viewport(g_obsidianProj, (int)std::max(64.0f, rViewport.w), (int)std::max(64.0f, rViewport.h));
         char *raw = obsidian_project_step(g_obsidianProj, dt);
         if (raw) {
@@ -835,22 +477,17 @@ void StudioApp::step(float dt) {
             JsonVal res = MiniJson::parse(raw);
             obsidian_free(raw);
             std::string out = res.s("output");
-            if (!out.empty()) {
-                appendOutput(out, Col::text());
-                pushGameConsole(out, false);
-            }
+            if (!out.empty()) appendOutput(out, Col::text());
             std::string err = res.s("error");
             if (!err.empty()) {
                 appendOutput(err, Col::red());
-                pushGameConsole(err, true);
                 stopSim();
                 return;
             }
-            last2DFrameVal = std::move(res);
             if (currentIs3D) syncFromLua();
         }
     } else if (!runningLua && animPlaying) {
-        SceneNode *target = animOwner();
+        SceneNode *target = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId);
         if (target && target->className == "GltfModel" && !target->modelPath.empty()) {
             if (GltfModelAsset *gm = getOrLoadGltf(target->modelPath);
                 gm && target->modelAnimIndex >= 0 && target->modelAnimIndex < (int)gm->animations.size()) {
@@ -863,32 +500,17 @@ void StudioApp::step(float dt) {
             } else {
                 animPlaying = false;
             }
-        } else if (!activeAnim.empty()) {
+        } else if (!activeAnim.frames.empty()) {
             animTime += dt;
-            float dur = std::max(0.1f, activeAnim.duration());
+            float dur = activeAnim.duration();
             if (animTime >= dur) {
                 if (activeAnim.loop) animTime = std::fmod(animTime, dur);
                 else { animTime = dur; animPlaying = false; }
             }
-        }
-        if (animPlaying) animApplyActive(animTime);
-    }
-
-    // Live clip playback: every instance that owns a clip with animAutoPlay runs it
-    // (editor preview, Play mode and exported games). Disabled while the animation
-    // editor is open so the timeline scrub stays authoritative.
-    if (!showAnimator && (runningLua || playerOnly)) {
-        std::vector<std::string> played;
-        std::function<void(SceneNode &)> walk = [&](SceneNode &node) {
-            if (node.canAnimate() && node.animAutoPlay && !node.animPath.empty()) {
-                if (std::find(played.begin(), played.end(), node.animPath) == played.end()) {
-                    played.push_back(node.animPath);
-                    if (AnimDoc *doc = getAnimDoc(node.animPath)) animApplyDoc(*doc, gltfLiveAnimTime, &node);
-                }
+            if (target && target->is3DNode()) {
+                activeAnim.sample(animTime, *target);
             }
-            for (auto &c : node.children) walk(c);
-        };
-        walk(scene.root);
+        }
     }
 }
 
@@ -961,18 +583,10 @@ void StudioApp::computeLayout() {
 }
 
 void StudioApp::pushBatch(bool scissor, Rect sc) {
-    if (uiBatches.size() < uiBatchSpare.size()) {
-        DrawBatch &b = uiBatchSpare[uiBatches.size()];
-        b.verts.clear();
-        b.hasScissor = scissor;
-        b.scissor = sc;
-        uiBatches.push_back(std::move(b));
-    } else {
-        DrawBatch b;
-        b.hasScissor = scissor;
-        b.scissor = sc;
-        uiBatches.push_back(std::move(b));
-    }
+    DrawBatch b;
+    b.hasScissor = scissor;
+    b.scissor = sc;
+    uiBatches.push_back(std::move(b));
     hasClipRect = scissor;
     currentClipRect = sc;
 }
@@ -999,15 +613,6 @@ void StudioApp::emitRect(float x, float y, float w, float h, uint32_t col) {
     v.push_back(a); v.push_back(c); v.push_back(d);
 }
 
-void StudioApp::emitTriangle(float x1, float y1, float x2, float y2, float x3, float y3, uint32_t col) {
-    if (uiBatches.empty()) pushBatch(false, {});
-    auto &v = uiBatches.back().verts;
-    float u = 1.5f / StudioFont::kAtlasSize;
-    v.push_back({x1, y1, u, u, col});
-    v.push_back({x2, y2, u, u, col});
-    v.push_back({x3, y3, u, u, col});
-}
-
 void StudioApp::emitRectOutline(float x, float y, float w, float h, float t, uint32_t col) {
     emitRect(x, y, w, t, col);
     emitRect(x, y + h - t, w, t, col);
@@ -1026,7 +631,7 @@ void StudioApp::emitRoundRect(float x, float y, float w, float h, float rad, uin
     auto &v = uiBatches.back().verts;
     float u = 1.5f / StudioFont::kAtlasSize;
     auto corner = [&](float cx, float cy, float aStart) {
-        const int segs = std::clamp((int)std::ceil(r * 1.2f), 6, 24);
+        const int segs = 6;
         for (int i = 0; i < segs; ++i) {
             float a0 = aStart + (1.5707963f * i) / segs;
             float a1 = aStart + (1.5707963f * (i + 1)) / segs;
@@ -1061,8 +666,7 @@ void StudioApp::emitCircle(float cx, float cy, float r, uint32_t col) {
     if (uiBatches.empty()) pushBatch(false, {});
     auto &v = uiBatches.back().verts;
     float u = 1.5f / StudioFont::kAtlasSize;
-    // Big radii need more segments, otherwise the rim reads as a polygon.
-    const int segs = std::clamp(std::max(circleSegments, (int)std::ceil(r * 0.9f)), 12, 160);
+    const int segs = std::clamp(circleSegments, 6, 64);
     for (int i = 0; i < segs; ++i) {
         float a0 = 6.2831853f * i / segs, a1 = 6.2831853f * (i + 1) / segs;
         v.push_back({cx, cy, u, u, col});
@@ -1077,7 +681,7 @@ void StudioApp::emitCircleOutline(float cx, float cy, float r, float thick, uint
     if (uiBatches.empty()) pushBatch(false, {});
     auto &v = uiBatches.back().verts;
     float u = 1.5f / StudioFont::kAtlasSize;
-    const int segs = std::clamp(std::max(circleSegments, (int)std::ceil(r * 0.9f)), 12, 160);
+    const int segs = std::clamp(circleSegments, 6, 64);
     for (int i = 0; i < segs; ++i) {
         float a0 = 6.2831853f * i / segs, a1 = 6.2831853f * (i + 1) / segs;
         float c0 = std::cos(a0), s0 = std::sin(a0), c1 = std::cos(a1), s1 = std::sin(a1);
@@ -1233,9 +837,7 @@ void StudioApp::applyClockTimeToEnv(SceneNode *env, bool updateSkyColors) {
     float ct = std::fmod(std::max(0.0f, env->clockTime), 24.0f);
     env->clockTime = ct;
     if (!updateSkyColors) return;
-    // A preset Sky keeps the colours that belong to it; anything the user painted by hand
-    // ("Custom") and the flat Space / Overcast presets must not be rewritten by the clock.
-    if (env->skyPreset == "Space" || env->skyPreset == "Overcast" || env->skyPreset == "Custom") return;
+    if (env->skyPreset == "Space" || env->skyPreset == "Overcast") return;
 
     const uint32_t nightTop = 0xFF070D1A, nightBot = 0xFF172542;
     const uint32_t dawnTop  = 0xFF28375E, dawnBot  = 0xFFF59E0B;
@@ -1326,143 +928,10 @@ std::vector<std::string> StudioApp::listScriptFiles() const {
     return out;
 }
 
-SceneNode *StudioApp::animOwner() {
-    if (!animTargetNodeId.empty()) {
-        if (SceneNode *n = scene.findById(animTargetNodeId)) return n;
-    }
-    return selectedNode();
-}
-
-AnimDoc *StudioApp::getAnimDoc(const std::string &relPath) {
-    if (relPath.empty() || currentProjectDir.empty()) return nullptr;
-    auto it = animDocCache.find(relPath);
-    if (it != animDocCache.end()) return &it->second;
-    AnimDoc doc;
-    if (!AnimDoc::loadFromFile(currentProjectDir + "/" + relPath, doc)) return nullptr;
-    auto res = animDocCache.emplace(relPath, std::move(doc));
-    return &res.first->second;
-}
-
-// Applies every track of a clip. Tracks resolve by scene id first and by name
-// second, so animation files stay usable after a project re-import. Only real
-// instances are touched: folders and models are never animated.
-void StudioApp::animApplyDoc(AnimDoc &doc, float t, const SceneNode *owner) {
-    float dur = std::max(0.05f, doc.duration());
-    float local = doc.loop ? std::fmod(std::max(0.0f, t), dur) : std::max(0.0f, t);
-    for (auto &tr : doc.tracks) {
-        SceneNode *dst = nullptr;
-        if (!tr.nodeId.empty()) dst = scene.findById(tr.nodeId);
-        if (!dst && !tr.nodeName.empty()) {
-            std::function<SceneNode *(SceneNode &)> byName = [&](SceneNode &n) -> SceneNode * {
-                if (n.canAnimate() && n.name == tr.nodeName) return &n;
-                for (auto &c : n.children) if (SceneNode *r = byName(c)) return r;
-                return nullptr;
-            };
-            dst = byName(scene.root);
-        }
-        // Legacy single-track clips (files with root "keyframes") animate their owner.
-        if (!dst && tr.nodeId.empty() && owner) dst = const_cast<SceneNode *>(owner);
-        if (!dst || !dst->canAnimate()) continue;
-        tr.sample(local, *dst);
-    }
-}
-
-void StudioApp::animApplyActive(float t) {
-    animApplyDoc(activeAnim, t, animOwner());
-}
-
-void StudioApp::animSaveActive() {
-    if (activeAnimFile.empty() || currentProjectDir.empty()) return;
-    std::string dirPath = currentProjectDir + "/animations";
-    mkdir(dirPath.c_str(), 0755);
-    activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
-    animDocCache[activeAnimFile] = activeAnim;
-    if (SceneNode *o = animOwner()) {
-        if (o->canAnimate() || o->isGroup()) {
-            o->animPath = activeAnimFile;
-            o->animAutoPlay = true;
-            o->animLoop = activeAnim.loop;
-            scene.saveToFile(currentProjectDir + "/scene.json");
-        }
-    }
-}
-
-void StudioApp::animFocusTrack(const SceneNode &n) {
-    activeAnim.ensureTrack(n);
-    activeAnim.sortTracksByName();
-    animTrackIdx = std::max(0, activeAnim.trackIndex(n.id));
-}
-
-static std::string animFileForNode(const SceneNode &n) {
-    std::string clean;
-    for (char ch : n.name) {
-        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-            (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') clean.push_back(ch);
-    }
-    if (clean.empty()) clean = "anim";
-    return "animations/" + clean + "_anim.anim.json";
-}
-
-void StudioApp::animAddTrackForSelection() {
-    SceneNode *sel = selectedNode();
-    if (!sel) {
-        appendOutput("Select a part to add an animation track.", Col::muted());
-        return;
-    }
-    if (!sel->canAnimate()) {
-        appendOutput("Folders and models cannot be animated - select a part inside.", Col::muted());
-        return;
-    }
-    if (activeAnimFile.empty()) {
-        activeAnimFile = animFileForNode(*sel);
-        activeAnim.name = sel->name + "_anim";
-        activeAnim.length = std::max(activeAnim.length, 2.0f);
-    }
-    animFocusTrack(*sel);
-    AnimTrack *tr = activeAnim.findTrack(sel->id);
-    if (tr && tr->keys.empty()) tr->upsert(AnimTrack::capture(*sel, animTime));
-    animSaveActive();
-    appendOutput("Track added: " + sel->name, Col::muted());
-}
-
-void StudioApp::animCaptureKey() {
-    SceneNode *owner = animOwner();
-    SceneNode *sel = selectedNode();
-    SceneNode *target = (sel && sel->canAnimate()) ? sel : nullptr;
-    if (!target && owner && owner->canAnimate()) target = owner;
-    if (!target) {
-        appendOutput("Select a part first - folders and models are not animatable.", Col::muted());
-        return;
-    }
-    if (activeAnimFile.empty()) {
-        activeAnimFile = animFileForNode(*target);
-        activeAnim.name = target->name + "_anim";
-        activeAnim.length = std::max(activeAnim.length, 2.0f);
-    }
-    animFocusTrack(*target);
-    if (AnimTrack *tr = activeAnim.findTrack(target->id)) {
-        tr->upsert(AnimTrack::capture(*target, animTime));
-        activeAnim.length = std::max(activeAnim.length, animTime + 0.5f);
-    }
-    animSaveActive();
-    animTime += 0.5f;
-    appendOutput("Key @ " + fmtNum(animTime) + "s: " + target->name, Col::muted());
-}
-
-void StudioApp::animDeleteKey() {
-    if (activeAnim.tracks.empty()) return;
-    animTrackIdx = std::clamp(animTrackIdx, 0, (int)activeAnim.tracks.size() - 1);
-    AnimTrack &tr = activeAnim.tracks[(size_t)animTrackIdx];
-    if (tr.removeNear(animTime, 0.4f)) {
-        animSaveActive();
-    } else {
-        appendOutput("No keyframe near " + fmtNum(animTime) + "s on " + tr.nodeName, Col::muted());
-    }
-}
-
 void StudioApp::openAnimator(SceneNode *target) {
-    SceneNode *owner = target ? target : selectedNode();
-    animTargetNodeId = owner ? owner->id : "";
+    if (target && target->is3DNode()) animTargetNodeId = target->id;
+    else if (auto *s = selectedNode(); s && s->is3DNode()) animTargetNodeId = s->id;
+    else animTargetNodeId.clear();
 
     if (!currentProjectDir.empty()) {
         std::string dirPath = currentProjectDir + "/animations";
@@ -1477,38 +946,15 @@ void StudioApp::openAnimator(SceneNode *target) {
         activeAnimFile = files[0];
     }
 
-    activeAnim = AnimDoc{};
     if (!activeAnimFile.empty()) {
-        AnimDoc loaded;
-        if (AnimDoc::loadFromFile(currentProjectDir + "/" + activeAnimFile, loaded)) activeAnim = std::move(loaded);
-        else activeAnim.name = activeAnimFile;
-    }
-    animDocCache[activeAnimFile] = activeAnim;
-
-    animTrackIdx = 0;
-    // Roblox behaviour: the instance you opened the animator on owns the first track.
-    if (tn && tn->canAnimate()) {
-        // A legacy single-track clip (root "keyframes") belongs to its owner: bind it
-        // so it becomes an ordinary, editable track instead of fighting a new one.
-        if (activeAnim.tracks.size() == 1 && activeAnim.tracks[0].nodeId.empty()) {
-            activeAnim.tracks[0].nodeId = tn->id;
-            activeAnim.tracks[0].nodeName = tn->name;
+        AnimClip loaded;
+        if (AnimClip::loadFromFile(currentProjectDir + "/" + activeAnimFile, loaded)) {
+            activeAnim = std::move(loaded);
+        } else {
+            activeAnim = AnimClip{};
+            activeAnim.name = activeAnimFile;
         }
-        if (!activeAnim.findTrack(tn->id)) {
-            AnimTrack &tr = activeAnim.ensureTrack(*tn);
-            if (tr.keys.empty()) tr.upsert(AnimTrack::capture(*tn, 0.0f));
-            activeAnim.sortTracksByName();
-        }
-        animTrackIdx = std::max(0, activeAnim.trackIndex(tn->id));
-    } else if (!activeAnim.tracks.empty()) {
-        animTrackIdx = 0;
-    } else if (const auto *sel = selectedNode(); sel && sel->canAnimate()) {
-        AnimTrack &tr = activeAnim.ensureTrack(*sel);
-        if (tr.keys.empty()) tr.upsert(AnimTrack::capture(*sel, 0.0f));
-        activeAnim.sortTracksByName();
-        animTrackIdx = std::max(0, activeAnim.trackIndex(sel->id));
     }
-
     animPlaying = false;
     animTime = 0.0f;
     showAnimator = true;
@@ -1527,7 +973,7 @@ void StudioApp::emitColorWheel(float cx, float cy, float rad, const Rect &valBar
 
     // Smooth HSV disc: center = (0, 0, V), rim = (H, 1, V). Linear RGB interp = exact HSV!
     uint32_t cCenter = hsvToUiCol(0.0f, 0.0f, wheelV);
-    const int segs = std::clamp((int)std::ceil(rad * 1.1f), 64, 192);
+    const int segs = 60;
     for (int i = 0; i < segs; ++i) {
         float h0 = (float)i / (float)segs;
         float h1 = (float)(i + 1) / (float)segs;
@@ -1574,7 +1020,6 @@ void StudioApp::buildFrame(float w, float h, float d) {
     width = w; height = h; density = std::max(1.5f, d);
     syncOrientation();
     computeLayout();
-    uiBatchSpare.swap(uiBatches);   // keep the vertex storage for reuse in pushBatch()
     uiBatches.clear();
     hitBoxes.clear();
     hasClipRect = false;
@@ -1602,9 +1047,7 @@ void StudioApp::buildFrame(float w, float h, float d) {
         return;
     } else if (currentIs3D) {
         build3DScene();
-        buildSkyGeometry(rViewport);
         pushBatch(true, rViewport);
-        drawGizmo2D();
         std::vector<const SceneNode *> uiNodes;
         scene.collectUi(uiNodes);
         for (const auto *u : uiNodes) {
@@ -1614,7 +1057,6 @@ void StudioApp::buildFrame(float w, float h, float d) {
             }
         }
         if (runningLua) renderLuaDrawOverlay(rViewport, false);
-        if (playerOnly || runningLua || !gameConsole.empty()) renderGameOverlay(rViewport);
         if (!isPlayingFull) {
             std::string badge = "3D";
             float bw = font.measureWidth(badge, 10.0f * density) + 12.0f * density;
@@ -1624,7 +1066,6 @@ void StudioApp::buildFrame(float w, float h, float d) {
         }
     } else {
         build2DScene(rViewport);
-        if (playerOnly || runningLua || !gameConsole.empty()) renderGameOverlay(rViewport);
     }
 
     if (isPlayingFull || playerOnly) {
@@ -1819,84 +1260,13 @@ void StudioApp::build3DScene() {
         v0 = ty * 0.25f + pad; v1 = (ty + 1) * 0.25f - pad;
     };
     std::vector<const SceneNode *> meshes;
-    meshes.reserve(64);
     scene.collectMeshes(meshes);
-    bool shadowsEnabled = showShadows && gfx.shadowMode != 0;
-    // Keep the big vertex buffers alive between frames: push_back on a fresh vector is the other
-    // half of the cost, next to tessellation.
-    frame3DMesh.reserve(std::max<size_t>(frame3DMesh.capacity(), meshes.size() * 512));
-    if (shadowsEnabled) frame3DShadowCasters.reserve(std::max<size_t>(frame3DShadowCasters.capacity(), meshes.size() * 512));
-
-    float tanY = std::tan(fovY * 0.5f);
-    float tanX = tanY * aspect;
-    // Culling runs only while a game is playing. In the editor the whole scene is drawn: parts
-    // disappearing from the viewport while you are editing them is always a bug, not a feature.
-    const bool cullOn = (runningLua || playerOnly);
-    StudioCull::Camera cullCam{};
-    cullCam.eye[0] = eye.x; cullCam.eye[1] = eye.y; cullCam.eye[2] = eye.z;
-    cullCam.fwd[0] = fwd.x; cullCam.fwd[1] = fwd.y; cullCam.fwd[2] = fwd.z;
-    cullCam.right[0] = right.x; cullCam.right[1] = right.y; cullCam.right[2] = right.z;
-    cullCam.up[0] = up.x; cullCam.up[1] = up.y; cullCam.up[2] = up.z;
-    cullCam.tanX = tanX;
-    cullCam.tanY = tanY;
-    cullCam.farZ = zf;
-    cullCam.margin = 1.30f;   // 30% wider than the screen, so nothing pops at the edges
-    const float lCenter[3] = {lEye.x, lEye.y, lEye.z};
-    const float lFwd3[3] = {lFwd.x, lFwd.y, lFwd.z};
-    const float lRight3[3] = {lRight.x, lRight.y, lRight.z};
-    const float lUp3[3] = {lUp.x, lUp.y, lUp.z};
-    auto inView = [&](const SceneNode &n) {
-        if (!cullOn) return true;
-        // A glTF model's real extent is not in sizeX/Y/Z, so its bound would lie: never cull it.
-        if (n.className == "GltfModel") return true;
-        float r = std::max(StudioScene::boundRadius(n), 1.5f);
-        return StudioCull::sphereInView(cullCam, n.posX, n.posY, n.posZ, r);
-    };
-    auto inLightBox = [&](const SceneNode &n) {
-        float r = std::max(StudioScene::boundRadius(n), 0.5f);
-        const float c[3] = {n.posX, n.posY, n.posZ};
-        return StudioCull::sphereInLightBox(c, r, lCenter, S, lzn, lzf, lFwd3, lRight3, lUp3);
-    };
-    // Hash of everything that changes the generated vertices; unchanged parts are copied out of
-    // the cache instead of being rebuilt.
-    auto meshHash = [&](const SceneNode &n, const std::string &cls, float cullScale) {
-        uint64_t h = 1469598103934665603ull;
-        auto mix = [&h](uint64_t v) { h ^= v; h *= 1099511628211ull; };
-        auto mixf = [&mix](float f) { uint32_t u; std::memcpy(&u, &f, sizeof(u)); mix(u); };
-        for (char c : cls) mix((uint64_t)(unsigned char)c);
-        for (char c : n.texturePath) mix((uint64_t)(unsigned char)c);
-        mixf(n.posX); mixf(n.posY); mixf(n.posZ);
-        mixf(n.rotX); mixf(n.rotY); mixf(n.rotZ);
-        mixf(n.sizeX); mixf(n.sizeY); mixf(n.sizeZ);
-        mixf(n.transparency); mixf(n.cornerRadius); mixf(cullScale);
-        mix((uint64_t)n.argbColor);
-        mix((uint64_t)(int64_t)n.segments);
-        return h;
-    };
-    std::unordered_set<std::string> liveIds;
-    liveIds.reserve(meshes.size() * 2);
-    int drawnMeshes = 0, culledMeshes = 0;
     for (const auto *p : meshes) {
         if (p->transparency >= 0.99f) continue;
-        if (cullOn && gfx.cullDistance > 0.0f) {
-            float dx = p->posX - eye.x, dy = p->posY - eye.y, dz = p->posZ - eye.z;
-            float reach = std::max({p->sizeX, p->sizeY, p->sizeZ}) * 0.5f + 1.0f;
-            if (dx * dx + dy * dy + dz * dz - reach * reach > gfx.cullDistance * gfx.cullDistance) {
-                ++culledMeshes;
-                continue;
-            }
-        }
-        bool visible = inView(*p);
-        bool lit = shadowsEnabled && p->castShadow && inLightBox(*p);
-        if (!visible) {
-            ++culledMeshes;
-            if (!lit) continue;
-        }
         float u0 = 0, v0 = 0, u1 = 0.25f, v1 = 0.25f;
         tileUv(p->texturePath, u0, v0, u1, v1);
         if (p->className == "GltfModel" && !p->modelPath.empty()) {
             if (GltfModelAsset *gm = getOrLoadGltf(p->modelPath)) {
-                if (!visible) continue;
                 int aIdx = -1;
                 float aTime = 0.0f;
                 if (showAnimator && (animTargetNodeId == p->id || (animTargetNodeId.empty() && selectedId == p->id))) {
@@ -1907,43 +1277,17 @@ void StudioApp::build3DScene() {
                     aTime = gltfLiveAnimTime;
                 }
                 gm->appendMesh(*p, aIdx, aTime, frame3DMesh, u0, v0, u1, v1, tileUv);
-                if (shadowsEnabled && p->castShadow) {
+                if (showShadows && p->castShadow) {
                     gm->appendMesh(*p, aIdx, aTime, frame3DShadowCasters, u0, v0, u1, v1, nullptr);
                 }
-                ++drawnMeshes;
                 continue;
             }
         }
-        // Cache key: the node id, plus the class name for a node that changed type in place.
-        std::string key = p->id;
-        key += '|';
-        key += p->className;
-        uint64_t h = meshHash(*p, p->className, StudioScene::meshDetailScale);
-        auto &slot = meshCache[key];
-        if (slot.hash != h || slot.verts.empty() || (slot.shadow && !shadowsEnabled)) {
-            slot.verts.clear();
-            StudioScene::appendPartMesh(*p, slot.verts, u0, v0, u1, v1);
-            slot.hash = h;
-            slot.shadow = shadowsEnabled;
-        }
-        if (visible && !slot.verts.empty()) {
-            frame3DMesh.insert(frame3DMesh.end(), slot.verts.begin(), slot.verts.end());
-            ++drawnMeshes;
-        }
-        if (lit && !slot.verts.empty()) {
-            frame3DShadowCasters.insert(frame3DShadowCasters.end(), slot.verts.begin(), slot.verts.end());
-        }
-        liveIds.insert(key);
-    }
-    // Drop cache entries of nodes that are gone, so deleting parts actually frees memory.
-    if (meshCache.size() > liveIds.size() + 32 || (++meshCacheSweepFrame % 240) == 0) {
-        for (auto it = meshCache.begin(); it != meshCache.end();) {
-            if (liveIds.find(it->first) == liveIds.end()) it = meshCache.erase(it);
-            else ++it;
+        StudioScene::appendPartMesh(*p, frame3DMesh, u0, v0, u1, v1);
+        if (showShadows && p->castShadow) {
+            StudioScene::appendPartMesh(*p, frame3DShadowCasters);
         }
     }
-    culledMeshCount = culledMeshes;
-    drawnMeshCount = drawnMeshes;
 
     auto addLine = [&](std::vector<MeshVertex> &dst, Vec3f a, Vec3f b, uint32_t col) {
         dst.push_back({a.x, a.y, a.z, 0, 1, 0, col, 0, 0});
@@ -1961,7 +1305,7 @@ void StudioApp::build3DScene() {
         for (auto &e : edges) addLine(dst, c[e[0]], c[e[1]], col);
     };
 
-    if (showGrid && (!playerOnly || gfx.gridInGame)) {
+    if (showGrid) {
         uint32_t gCol = StudioFont::rgba(92, 92, 92, 130);
         for (int i = -40; i <= 40; i += 4) {
             addLine(frame3DLines, {(float)i, 0.02f, -40}, {(float)i, 0.02f, 40}, gCol);
@@ -2026,10 +1370,8 @@ void StudioApp::build3DScene() {
                 uint32_t cols[3] = {StudioFont::rgba(239,68,68), StudioFont::rgba(34,197,94), StudioFont::rgba(59,130,246)};
                 float bx = 0, by = 0;
                 projectPoint(orig, bx, by);
-                (void)cols;
                 for (int ax = 0; ax < 3; ++ax) {
-                    // The arrow itself is drawn in 2D (drawGizmo2D), because a line in Vulkan is
-                    // exactly one physical pixel wide and is invisible on a phone screen.
+                    addLine(frame3DOverlayLines, orig, tips[ax], cols[ax]);
                     float sx = 0, sy = 0;
                     if (projectPoint(tips[ax], sx, sy)) gizmoTips.push_back({ax, sx, sy, bx, by});
                 }
@@ -2038,58 +1380,12 @@ void StudioApp::build3DScene() {
     }
 }
 
-// Move/scale/rotate arrows in screen space: a thick shaft, a filled head and a dot on the pivot,
-// so they stay readable at any camera distance and on any screen density.
-void StudioApp::drawGizmo2D() {
-    if (gizmoTips.empty() || runningLua || uiBatches.empty()) return;
-    auto &v = uiBatches.back().verts;
-    const float u = 1.5f / StudioFont::kAtlasSize;
-    auto tri = [&](float ax, float ay, float bx, float by, float cx, float cy, uint32_t col) {
-        v.push_back({ax, ay, u, u, col});
-        v.push_back({bx, by, u, u, col});
-        v.push_back({cx, cy, u, u, col});
-    };
-    float shaftHalf = std::max(1.6f, 1.1f * density);
-    float headLen = std::max(9.0f, 7.0f * density);
-    float headHalf = std::max(5.0f, 3.6f * density);
-    for (const auto &gt : gizmoTips) {
-        float dx = gt.sx - gt.bx, dy = gt.sy - gt.by;
-        float len = std::hypot(dx, dy);
-        if (len < 6.0f) continue;
-        float ux = dx / len, uy = dy / len;
-        float px = -uy, py = ux;
-        uint32_t col = (gt.axis == 0) ? StudioFont::rgba(248, 88, 88, 255)
-                     : (gt.axis == 1) ? StudioFont::rgba(70, 214, 110, 255)
-                                      : StudioFont::rgba(80, 150, 255, 255);
-        // Keep the head inside the shaft, so a short arrow still looks like an arrow.
-        float hl = std::min(headLen, len * 0.6f);
-        float hh = std::min(headHalf, len * 0.32f);
-        float ex = gt.sx - ux * hl, ey = gt.sy - uy * hl;
-        // shaft
-        v.push_back({gt.bx + px * shaftHalf, gt.by + py * shaftHalf, u, u, col});
-        v.push_back({ex + px * shaftHalf, ey + py * shaftHalf, u, u, col});
-        v.push_back({ex - px * shaftHalf, ey - py * shaftHalf, u, u, col});
-        v.push_back({gt.bx + px * shaftHalf, gt.by + py * shaftHalf, u, u, col});
-        v.push_back({ex - px * shaftHalf, ey - py * shaftHalf, u, u, col});
-        v.push_back({gt.bx - px * shaftHalf, gt.by - py * shaftHalf, u, u, col});
-        // head
-        tri(ex + px * hh, ey + py * hh, gt.sx, gt.sy, ex - px * hh, ey - py * hh, col);
-    }
-    if (!gizmoTips.empty()) {
-        // Pivot dot, drawn once, in the middle of the axes.
-        float cx = gizmoTips[0].bx, cy = gizmoTips[0].by;
-        float r = std::max(3.5f, 2.4f * density);
-        emitCircle(cx, cy, r, StudioFont::rgba(236, 236, 236, 235));
-        emitCircle(cx, cy, r * 0.55f, StudioFont::rgba(30, 30, 30, 235));
-    }
-}
-
 void StudioApp::renderLuaDrawOverlay(const Rect &area, bool applyClearColor) {
     if (last2DFrameJson.empty()) return;
     auto fToU8 = [](double v) -> uint8_t {
         return (uint8_t)std::clamp((int)std::lround(v * 255.0), 0, 255);
     };
-    const JsonVal &j = last2DFrameVal;
+    JsonVal j = MiniJson::parse(last2DFrameJson);
     if (applyClearColor) {
         if (const JsonVal *cc = j.get("clear_color"); cc && cc->type == JsonVal::J_ARR && cc->arr.size() >= 3) {
             emitRect(area.x, area.y, area.w, area.h,
@@ -2195,7 +1491,6 @@ void StudioApp::buildTopRibbon() {
 
     float rx = 6.0f * density - ribbonScrollX;
     float ry = rRibbon.y + 3 * density;
-    const float ribbonStartX = rx;
     float rh = rRibbon.h - 6 * density;
     auto ribBtn = [&](const std::string &lbl, bool act, uint32_t customBg, std::function<void()> cb) {
         float bw = std::max(38.0f * density, font.measureWidth(lbl, fs) + 12.0f * density);
@@ -2218,27 +1513,6 @@ void StudioApp::buildTopRibbon() {
             promptTitle = "New 2D Project Name"; promptValue = "Game2D"; promptTargetKey = "New2D";
             modal = ModalKind::TEXT_PROMPT;
         });
-        ribBtn("Import game", false, Col::btnAct(), [this]() {
-            if (callbacks.importGame) {
-                aiStatus = "Pick a .obsgame / .zip archive";
-                callbacks.importGame();
-            } else {
-                appendOutput("Import is unavailable", Col::red());
-            }
-        });
-        ribBtn("Save game", false, 0, [this]() {
-            if (!callbacks.saveGame) {
-                appendOutput("Save is unavailable", Col::red());
-                return;
-            }
-            std::string target = currentProjectName;
-            if (target.empty()) {
-                appendOutput("Open a project first", Col::red());
-                return;
-            }
-            appendOutput("Packing " + target + " ...", Col::muted());
-            callbacks.saveGame(target);
-        });
         ribBtn("Back to Scene", false, 0, [this]() { showProjectsTab = false; });
         return;
     }
@@ -2252,24 +1526,11 @@ void StudioApp::buildTopRibbon() {
         ribBtn("Build APK", false, Col::btnAct(), [this]() {
             saveActiveScript();
             if (currentIs3D) scene.saveToFile(currentProjectDir + "/scene.json");
-            modal = ModalKind::EXPORT;
+            promptTitle = "Build APK - App Name";
+            promptValue = currentProjectName.empty() ? "MyGame" : currentProjectName;
+            promptTargetKey = "BuildApkAppName";
+            modal = ModalKind::TEXT_PROMPT;
         });
-        {
-            float bw = std::max(38.0f * density, font.measureWidth("AI", fs) + 14.0f * density);
-            Rect r{rx, ry, bw, rh};
-            addBtn(r, "AI", modal == ModalKind::AI ? Col::btnAct() : Col::btn(), Col::accent(), fs,
-                   [this]() {
-            if (!aiKeyLoaded) {
-                aiKeyLoaded = true;
-                if (callbacks.loadAiKey) aiKey = callbacks.loadAiKey();
-            }
-            if (aiChatProject != currentProjectName) aiLoadChat();
-            if (currentIs3D) scene.saveToFile(currentProjectDir + "/scene.json");
-            aiPromptFocused = false;
-            modal = ModalKind::AI;
-            });
-            rx += bw + 4 * density;
-        }
         ribBtn("Select", toolMode == ToolMode::SELECT, 0, [this]() { toolMode = ToolMode::SELECT; });
         ribBtn("Move", toolMode == ToolMode::MOVE, 0, [this]() { toolMode = ToolMode::MOVE; });
         ribBtn("Scale", toolMode == ToolMode::SCALE, 0, [this]() { toolMode = ToolMode::SCALE; });
@@ -2311,6 +1572,7 @@ void StudioApp::buildTopRibbon() {
                 modal = ModalKind::COLOR;
             }
         });
+        ribBtn("Material", false, 0, [this]() { if (selectedNode()) modal = ModalKind::MATERIAL; });
         ribBtn("Texture", false, 0, [this]() {
             if (auto *n = selectedNode(); n && n->isMeshNode() && callbacks.openTexturePicker) {
                 callbacks.openTexturePicker(currentProjectName, n->id);
@@ -2362,7 +1624,7 @@ void StudioApp::buildTopRibbon() {
         ribBtn("Explorer", showExplorer, 0, [this]() { showExplorer = !showExplorer; });
         ribBtn("Properties", showProperties, 0, [this]() { showProperties = !showProperties; });
         ribBtn("Output", showOutput, 0, [this]() { showOutput = !showOutput; });
-        ribBtn("Grid", showGrid, 0, [this]() { showGrid = !showGrid; gfx.gridInGame = showGrid; saveGraphics(); });
+        ribBtn("Grid", showGrid, 0, [this]() { showGrid = !showGrid; });
         ribBtn("Shadows", showShadows, 0, [this]() { showShadows = !showShadows; });
         ribBtn("Sky", false, 0, [this]() {
             skyEditBot = false;
@@ -2376,10 +1638,6 @@ void StudioApp::buildTopRibbon() {
         });
         ribBtn("Settings", false, 0, [this]() { modal = ModalKind::SETTINGS; });
     } else {
-        ribBtn("Open Script...", false, Col::btnAct(), [this]() {
-            scriptPickScroll = 0;
-            modal = ModalKind::SCRIPTS;
-        });
         ribBtn("New Script", false, 0, [this]() {
             if (auto *sss = scene.findService("Scripts")) {
                 auto *s = scene.createNode(sss, "Script", "Script" + std::to_string(scene.nextId));
@@ -2400,12 +1658,6 @@ void StudioApp::buildTopRibbon() {
         }
         ribBtn("Settings & Fonts", false, 0, [this]() { modal = ModalKind::SETTINGS; });
     }
-
-    // Remember how wide this ribbon page is and keep the scroll inside it, so the
-    // strip can never be dragged past its content end.
-    ribbonContentW = std::max(0.0f, (rx - ribbonStartX) + ribbonScrollX);
-    float ribbonMaxScroll = std::max(0.0f, ribbonContentW - rRibbon.w + 8.0f * density);
-    ribbonScrollX = std::clamp(ribbonScrollX, 0.0f, ribbonMaxScroll);
 }
 
 void StudioApp::buildDocTabs() {
@@ -2483,25 +1735,6 @@ void StudioApp::buildRightDock() {
 
         Rect listArea{rExplorer.x + 1, rExplorer.y + hdrH, rExplorer.w - 1, std::max(1.0f, rExplorer.h - hdrH)};
         pushBatch(true, listArea);
-
-        // Reveal the current selection: expand every ancestor so a part picked in the
-        // viewport shows up (highlighted) in the tree immediately.
-        bool revealSelection = !selectedId.empty() && selectedId != lastAutoScrollSelection;
-        if (revealSelection) {
-            lastAutoScrollSelection = selectedId;
-            std::function<bool(SceneNode &)> expandPath = [&](SceneNode &node) -> bool {
-                if (node.id == selectedId) return true;
-                for (auto &c : node.children) {
-                    if (expandPath(c)) {
-                        node.expanded = true;
-                        return true;
-                    }
-                }
-                return false;
-            };
-            for (auto &svc : scene.root.children) expandPath(svc);
-        }
-
         struct Row { const SceneNode *n; int depth; };
         std::vector<Row> rows;
         std::function<void(const SceneNode &, int)> flatten = [&](const SceneNode &node, int d) {
@@ -2512,18 +1745,6 @@ void StudioApp::buildRightDock() {
 
         float maxScroll = std::max(0.0f, rows.size() * rowH - listArea.h);
         explorerScrollY = std::clamp(explorerScrollY, 0.0f, maxScroll);
-        // Scroll to the revealed row exactly once per selection change: doing it every
-        // frame would snap the list back while the user is dragging it.
-        if (revealSelection) {
-            for (size_t i = 0; i < rows.size(); ++i) {
-                if (rows[i].n->id != selectedId) continue;
-                float rowTop = (float)i * rowH;
-                if (rowTop < explorerScrollY) explorerScrollY = rowTop;
-                else if (rowTop + rowH > explorerScrollY + listArea.h) explorerScrollY = rowTop + rowH - listArea.h;
-                explorerScrollY = std::clamp(explorerScrollY, 0.0f, maxScroll);
-                break;
-            }
-        }
         float y = listArea.y - explorerScrollY;
         for (const auto &r : rows) {
             if (y + rowH >= listArea.y && y <= listArea.y + listArea.h) {
@@ -2631,6 +1852,7 @@ void StudioApp::buildRightDock() {
                 syncWheelFromArgb(n->argbColor);
                 modal = ModalKind::COLOR;
             }});
+            props.push_back({"Material", n->material, [this]() { modal = ModalKind::MATERIAL; }});
             std::string texLbl = n->texturePath.empty() ? "None (Pick)" : n->texturePath;
             if (auto sl = texLbl.find_last_of('/'); sl != std::string::npos) texLbl = texLbl.substr(sl + 1);
             props.push_back({"Texture", texLbl, [this, n]() {
@@ -2676,23 +1898,6 @@ void StudioApp::buildRightDock() {
                 }
             }
         }
-        if (n->isGroup()) {
-            // Containers can own a clip that plays on their parts, but they are not
-            // keyframable themselves (Roblox: folders/models have no animation track).
-            std::string clipLbl = n->animPath.empty() ? "None (Pick File)" : n->animPath;
-            auto sl = clipLbl.find_last_of('/');
-            if (sl != std::string::npos) clipLbl = clipLbl.substr(sl + 1);
-            props.push_back({"Model Clip", clipLbl, [this, n]() { openAnimator(n); }});
-            if (!n->animPath.empty()) {
-                props.push_back({"AnimAuto", n->animAutoPlay ? "true" : "false", [this, n]() {
-                    n->animAutoPlay = !n->animAutoPlay;
-                    scene.saveToFile(currentProjectDir + "/scene.json");
-                }});
-            }
-            props.push_back({"Animate", "container - pick a part", [this]() {
-                appendOutput("Folders and models cannot be animated - select a part inside.", Col::muted());
-            }});
-        }
         if (n->isMeshNode() || n->isCollisionNode()) {
             props.push_back({"Collidable", n->collidable ? "true" : "false", [this, n]() {
                 n->collidable = !n->collidable; scene.saveToFile(currentProjectDir + "/scene.json");
@@ -2733,12 +1938,12 @@ void StudioApp::buildRightDock() {
                 syncWheelFromArgb(n->skyTopColor);
                 modal = ModalKind::SKY;
             }});
-            props.push_back({"Sky Top", fmtHexColor(n->skyTopColor), [this, n]() {
+            props.push_back({"Sky Top", "#", [this, n]() {
                 promptTargetKey = "SkyTop";
                 syncWheelFromArgb(n->skyTopColor);
                 modal = ModalKind::COLOR;
             }});
-            props.push_back({"Sky Horizon", fmtHexColor(n->skyBotColor), [this, n]() {
+            props.push_back({"Sky Horizon", "#", [this, n]() {
                 promptTargetKey = "SkyBot";
                 syncWheelFromArgb(n->skyBotColor);
                 modal = ModalKind::COLOR;
@@ -2747,19 +1952,6 @@ void StudioApp::buildRightDock() {
                 promptTitle = "ClockTime (0..24)"; promptValue = fmtNum(n->clockTime);
                 promptExtra.clear(); promptTargetKey = "ClockTime"; modal = ModalKind::TEXT_PROMPT;
             }});
-            {
-                std::string skyTex = n->skyTexture;
-                auto sl = skyTex.find_last_of('/');
-                if (sl != std::string::npos) skyTex = skyTex.substr(sl + 1);
-                if (skyTex.empty()) skyTex = "none (gradient)";
-                props.push_back({"Sky Image", skyTex, [this, n]() {
-                    if (callbacks.openTexturePicker) callbacks.openTexturePicker(currentProjectName, n->id);
-                }});
-                props.push_back({"Sky Rotation", fmtNum(n->skyTextureRotation) + "\xC2\xB0", [this, n]() {
-                    n->skyTextureRotation = std::fmod(n->skyTextureRotation + 15.0f, 360.0f);
-                    scene.saveToFile(currentProjectDir + "/scene.json");
-                }});
-            }
         } else if (n->isUi()) {
             props.push_back({"Text", n->text, [this, n]() {
                 promptTitle = "Label Text"; promptValue = n->text;
@@ -2794,7 +1986,6 @@ void StudioApp::buildRightDock() {
 }
 
 void StudioApp::buildAnimatorDock(const Rect &area) {
-    rAnimTrack = {0, 0, 0, 0};
     pushBatch(true, area);
     emitRect(area.x, area.y, area.w, area.h, Col::panel());
     emitRect(area.x, area.y, area.w, 1, Col::border());
@@ -2805,30 +1996,26 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
     emitRect(area.x, area.y, area.w, hdrH, Col::header());
     emitRect(area.x, area.y + hdrH - 1, area.w, 1, Col::border());
 
-    SceneNode *tn = animOwner();
+    SceneNode *tn = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId);
     GltfModelAsset *gm = (tn && tn->className == "GltfModel" && !tn->modelPath.empty())
         ? getOrLoadGltf(tn->modelPath) : nullptr;
     if (gm && !gm->nodes.empty()) {
         animBoneNodeIdx = std::clamp(animBoneNodeIdx, 0, (int)gm->nodes.size() - 1);
     }
 
-    std::string targetName = tn ? tn->name : "None";
-    if (tn && tn->isGroup()) targetName += " (model)";
-    std::string fileLbl;
-    if (gm) {
-        fileLbl = (tn->modelAnimIndex >= 0 && tn->modelAnimIndex < (int)gm->animations.size())
-            ? gm->animations[(size_t)tn->modelAnimIndex].name : "No glTF clip";
-    } else if (!activeAnimFile.empty()) {
-        fileLbl = activeAnimFile;
+    std::string targetName = (tn && tn->is3DNode()) ? tn->name : "None";
+    std::string fileLbl = gm
+        ? ((tn->modelAnimIndex >= 0 && tn->modelAnimIndex < (int)gm->animations.size())
+            ? gm->animations[(size_t)tn->modelAnimIndex].name : "No glTF clip")
+        : (activeAnimFile.empty() ? "No clip" : activeAnimFile);
+    if (!gm) {
         if (auto sl = fileLbl.find_last_of('/'); sl != std::string::npos) fileLbl = fileLbl.substr(sl + 1);
-    } else {
-        fileLbl = "No clip";
     }
 
     float bx = area.x + pad;
     float by = area.y + 2 * density;
     float bh = hdrH - 4 * density;
-    float infoW = std::min(150.0f * density, area.w * 0.30f);
+    float infoW = std::min(150.0f * density, area.w * 0.28f);
     emitText("Anim: " + targetName + " [" + fileLbl + "]", bx, area.y + 5 * density, fs, Col::text(), infoW);
     bx += infoW + pad;
 
@@ -2890,45 +2077,97 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
             animTime = std::min(std::max(4.0f, dur + 1.0f), animTime + 0.25f);
         });
     } else {
-        topBtn("New", false, [this]() {
+        topBtn("+ New", false, [this]() {
             promptTitle = "New Animation Name";
             promptValue = "anim_" + std::to_string(scene.nextId);
             promptTargetKey = "NewAnim";
             modal = ModalKind::TEXT_PROMPT;
         });
-        topBtn("Save", false, [this]() {
-            if (activeAnimFile.empty()) {
-                appendOutput("Nothing to save yet - add a part track first.", Col::muted());
-                return;
-            }
-            animSaveActive();
-            appendOutput("Saved " + activeAnimFile, Col::muted());
-        });
         topBtn(animPlaying ? "Pause" : "Play", animPlaying, [this]() {
             if (animPlaying) {
                 animPlaying = false;
-                return;
+            } else if (!activeAnim.frames.empty()) {
+                if (animTime >= activeAnim.duration()) animTime = 0.0f;
+                animPlaying = true;
             }
-            if (activeAnim.empty()) {
-                appendOutput("Add a part track first (folders cannot be animated).", Col::muted());
-                return;
-            }
-            if (animTime >= activeAnim.duration()) animTime = 0.0f;
-            animPlaying = true;
         });
         topBtn(activeAnim.loop ? "Loop:ON" : "Loop:OFF", activeAnim.loop, [this]() {
             activeAnim.loop = !activeAnim.loop;
-            animSaveActive();
+            if (!activeAnimFile.empty()) activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
+            if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode()) {
+                n->animLoop = activeAnim.loop;
+                scene.saveToFile(currentProjectDir + "/scene.json");
+            }
+        });
+        topBtn("+ Key", false, [this]() {
+            SceneNode *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId);
+            if (!n || !n->is3DNode()) {
+                appendOutput("Select a 3D object first.", Col::muted());
+                return;
+            }
+            if (activeAnimFile.empty()) {
+                activeAnimFile = "animations/" + n->name + "_anim.anim.json";
+                activeAnim = AnimClip{};
+                activeAnim.name = n->name + "_anim";
+            }
+            float tPos = animTime;
+            bool replaced = false;
+            for (auto &kf : activeAnim.frames) {
+                if (std::fabs(kf.t - tPos) < 0.05f) {
+                    kf = {tPos, n->posX, n->posY, n->posZ, n->rotX, n->rotY, n->rotZ, n->sizeX, n->sizeY, n->sizeZ};
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                activeAnim.frames.push_back({tPos, n->posX, n->posY, n->posZ, n->rotX, n->rotY, n->rotZ, n->sizeX, n->sizeY, n->sizeZ});
+            }
+            activeAnim.sortFrames();
+            std::string dirPath = currentProjectDir + "/animations";
+            mkdir(dirPath.c_str(), 0755);
+            activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
+            n->animPath = activeAnimFile;
+            n->animAutoPlay = true;
+            n->animLoop = activeAnim.loop;
+            scene.saveToFile(currentProjectDir + "/scene.json");
+            animTime = tPos + 0.5f;
+        });
+        topBtn("Del Key", false, [this]() {
+            if (activeAnim.frames.empty()) return;
+            size_t bestIdx = 0;
+            float bestDist = 1e9f;
+            for (size_t i = 0; i < activeAnim.frames.size(); ++i) {
+                float d = std::fabs(activeAnim.frames[i].t - animTime);
+                if (d < bestDist) { bestDist = d; bestIdx = i; }
+            }
+            if (bestDist <= 0.35f || activeAnim.frames.size() == 1) {
+                activeAnim.frames.erase(activeAnim.frames.begin() + (ptrdiff_t)bestIdx);
+            } else {
+                activeAnim.frames.pop_back();
+            }
+            if (!activeAnimFile.empty()) activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
+        });
+        topBtn("t-", false, [this]() {
+            animPlaying = false;
+            animTime = std::max(0.0f, animTime - 0.25f);
+            if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode() && !activeAnim.frames.empty()) {
+                activeAnim.sample(animTime, *n);
+            }
+        });
+        topBtn("t+", false, [this]() {
+            animPlaying = false;
+            animTime = std::min(std::max(4.0f, activeAnim.duration() + 1.0f), animTime + 0.25f);
+            if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode() && !activeAnim.frames.empty()) {
+                activeAnim.sample(animTime, *n);
+            }
         });
     }
     addBtn({area.x + area.w - 40 * density, by, 36 * density, bh}, "Close", Col::btn(), Col::muted(), fs, [this]() {
-        animPlaying = false;
-        animAutoKeyDirty = false;
-        animSaveActive();
         showAnimator = false;
+        animPlaying = false;
     });
 
-    // Body: left = clip list, right = tracks + timeline
+    // Body: left = clip list (glTF clips or .anim.json files), right = bone/timeline controls
     Rect body{area.x, area.y + hdrH, area.w, std::max(24.0f, area.h - hdrH)};
     float listW = std::min(130.0f * density, body.w * 0.28f);
     Rect fileRect{body.x, body.y, listW, body.h};
@@ -2963,25 +2202,21 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
             addBtn({fileRect.x + 3 * density, fy, fileRect.w - 6 * density, 16 * density}, fn,
                    sel ? Col::btnAct() : Col::btn(), Col::text(), 7.3f * density, [this, fp]() {
                        activeAnimFile = fp;
-                       AnimDoc loaded;
-                       if (AnimDoc::loadFromFile(currentProjectDir + "/" + fp, loaded)) activeAnim = std::move(loaded);
-                       else activeAnim = AnimDoc{};
-                       animDocCache[fp] = activeAnim;
-                       animTrackIdx = 0;
+                       AnimClip loaded;
+                       if (AnimClip::loadFromFile(currentProjectDir + "/" + fp, loaded)) {
+                           activeAnim = std::move(loaded);
+                       }
                        animTime = 0.0f;
                        animPlaying = false;
-                       if (SceneNode *o = animOwner()) {
-                           o->animPath = fp;
-                           o->animAutoPlay = true;
-                           o->animLoop = activeAnim.loop;
+                       if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode()) {
+                           n->animPath = fp;
+                           n->animAutoPlay = true;
+                           n->animLoop = activeAnim.loop;
+                           activeAnim.sample(0.0f, *n);
                            scene.saveToFile(currentProjectDir + "/scene.json");
                        }
-                       animApplyActive(0.0f);
                    });
             fy += 18 * density;
-        }
-        if (files.empty()) {
-            emitText("Tap New", fileRect.x + 4 * density, fy + 2 * density, 7.3f * density, Col::muted(), fileRect.w - 8 * density);
         }
     }
 
@@ -3002,6 +2237,7 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
             if (!gm->nodes.empty()) animBoneNodeIdx = (animBoneNodeIdx + 1) % (int)gm->nodes.size();
         });
 
+        // Quick bone rotation buttons (+/- 15 deg) that keyframe immediately into the glTF clip
         float rotBx = rx + 46 * density + bnW;
         struct RotCmd { const char *lbl; int axis; float deg; };
         static const RotCmd rCmds[] = {{"RX-",0,-15},{"RX+",0,15},{"RY-",1,-15},{"RY+",1,15},{"RZ-",2,-15},{"RZ+",2,15}};
@@ -3039,11 +2275,11 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
         float prog = std::clamp(animTime / maxT, 0.0f, 1.0f);
         emitRect(track.x, track.y, track.w * prog, track.h, StudioFont::rgba(52, 52, 52, 180));
         emitRect(track.x + track.w * prog - 1.5f * density, track.y, 3.0f * density, track.h, Col::accent());
-        for (int sg = 0; sg < 8; ++sg) {
+        for (int s = 0; s < 8; ++s) {
             float sw = track.w / 8.0f;
-            addHitBox({track.x + sg * sw, track.y, sw, track.h}, [this, sg, maxT]() {
+            addHitBox({track.x + s * sw, track.y, sw, track.h}, [this, s, maxT]() {
                 animPlaying = false;
-                animTime = ((float)sg + 0.5f) / 8.0f * maxT;
+                animTime = ((float)s + 0.5f) / 8.0f * maxT;
             });
         }
         if (tn->modelAnimIndex >= 0 && tn->modelAnimIndex < (int)gm->animations.size()) {
@@ -3059,138 +2295,52 @@ void StudioApp::buildAnimatorDock(const Rect &area) {
         return;
     }
 
-    // ---- multi-track clip editor -------------------------------------------
-    float toolbarY = tlRect.y + 3 * density;
-    float tbH = 16 * density;
-    float tx = tlRect.x + pad;
-    float tfs = 7.3f * density;
-    auto toolBtn = [&](const std::string &lbl, bool act, std::function<void()> cb) {
-        float w = std::max(30.0f * density, font.measureWidth(lbl, tfs) + 8.0f * density);
-        if (tx + w > tlRect.x + tlRect.w - pad) return;
-        addBtn({tx, toolbarY, w, tbH}, lbl, act ? Col::btnAct() : Col::btn(), Col::text(), tfs, std::move(cb));
-        tx += w + 2 * density;
-    };
-    toolBtn("+ Part", false, [this]() { animAddTrackForSelection(); });
-    toolBtn("+ Key", false, [this]() { animCaptureKey(); });
-    toolBtn("Del", false, [this]() { animDeleteKey(); });
-    toolBtn("- Trk", false, [this]() {
-        if (activeAnim.tracks.empty()) return;
-        int idx = std::clamp(animTrackIdx, 0, (int)activeAnim.tracks.size() - 1);
-        activeAnim.tracks.erase(activeAnim.tracks.begin() + idx);
-        animTrackIdx = std::max(0, idx - 1);
-        animSaveActive();
-    });
-    toolBtn("Len-", false, [this]() {
-        if (activeAnim.tracks.empty()) return;
-        activeAnim.length = std::max(0.5f, std::max(activeAnim.duration(), activeAnim.length) - 0.5f);
-        animSaveActive();
-    });
-    toolBtn("Len+", false, [this]() {
-        activeAnim.length = std::max(activeAnim.duration(), activeAnim.length) + 0.5f;
-        animSaveActive();
-    });
-    toolBtn("FPS " + std::to_string(activeAnim.fps), false, [this]() {
-        promptTitle = "Animation FPS (1..240)";
-        promptValue = std::to_string(activeAnim.fps);
-        promptTargetKey = "AnimFps";
-        modal = ModalKind::TEXT_PROMPT;
-    });
-    toolBtn("Len " + fmtNum(activeAnim.length) + "s", false, [this]() {
-        promptTitle = "Animation Length (seconds)";
-        promptValue = fmtNum(std::max(0.5f, activeAnim.length));
-        promptTargetKey = "AnimLen";
-        modal = ModalKind::TEXT_PROMPT;
-    });
-    toolBtn(animAutoKey ? "AutoKey:ON" : "AutoKey:OFF", animAutoKey, [this]() {
-        animAutoKey = !animAutoKey;
-    });
-
-    int ntracks = (int)activeAnim.tracks.size();
-    if (ntracks > 0) animTrackIdx = std::clamp(animTrackIdx, 0, ntracks - 1);
-    else animTrackIdx = 0;
-    std::string trkName = ntracks > 0 ? activeAnim.tracks[(size_t)animTrackIdx].nodeName : "no track";
-    int keyCount = ntracks > 0 ? (int)activeAnim.tracks[(size_t)animTrackIdx].keys.size() : 0;
     float maxT = std::max(2.5f, activeAnim.duration());
+    emitText("t=" + fmtNum(animTime) + "s / " + fmtNum(maxT) + "s   Keys: " + std::to_string(activeAnim.frames.size()),
+             tlRect.x + pad, tlRect.y + 3 * density, 7.6f * density, Col::muted(), tlRect.w - pad * 2);
 
-    int curFrame = (int)std::lround(animTime * (float)std::max(1, activeAnim.fps));
-    emitText("t=" + fmtNum(animTime) + "s  f" + std::to_string(curFrame) + "/" +
-                 std::to_string(std::max(1, activeAnim.frameCount())) + " @ " +
-                 std::to_string(activeAnim.fps) + "fps   track: " + trkName +
-                 "   keys: " + std::to_string(keyCount),
-             tlRect.x + pad, tlRect.y + 22 * density, 7.4f * density, Col::muted(), tlRect.w - pad * 2);
-
-    float chipY = tlRect.y + 33 * density;
-    float chipH = 16 * density;
-    float chipX = tlRect.x + pad;
-    for (int i = 0; i < ntracks; ++i) {
-        const auto &tr = activeAnim.tracks[(size_t)i];
-        float w = std::max(40.0f * density, font.measureWidth(tr.nodeName, 7.2f * density) + 10.0f * density);
-        if (chipX + w > tlRect.x + tlRect.w - pad) break;
-        int idx = i;
-        addBtn({chipX, chipY, w, chipH}, tr.nodeName,
-               i == animTrackIdx ? Col::btnAct() : Col::btn(), Col::text(), 7.2f * density, [this, idx]() {
-                   animTrackIdx = idx;
-                   if (idx >= 0 && idx < (int)activeAnim.tracks.size()) {
-                       const std::string nid = activeAnim.tracks[(size_t)idx].nodeId;
-                       if (auto *n = scene.findById(nid)) {
-                           selectedId = n->id;
-                           camTargetX = n->posX; camTargetY = n->posY; camTargetZ = n->posZ;
-                       }
-                   }
-               });
-        chipX += w + 3 * density;
-    }
-    if (ntracks == 0) {
-        emitText("Select a part, then tap + Part (folders/models cannot be animated)",
-                 tlRect.x + pad, chipY + 3 * density, 7.3f * density, Col::muted(), tlRect.w - pad * 2);
-    }
-
-    float tlY = chipY + chipH + 6 * density;
-    Rect track{tlRect.x + pad, tlY, std::max(40.0f, tlRect.w - pad * 2), 26 * density};
-    float avail = tlRect.y + tlRect.h - track.y - 2 * density;
-    if (track.h > avail) track.h = std::max(10.0f, avail);
-    if (track.h <= 8.0f) return;
-
+    Rect track{tlRect.x + pad, tlRect.y + 20 * density, std::max(40.0f, tlRect.w - pad * 2), 26 * density};
     emitRect(track.x, track.y, track.w, track.h, Col::bg());
     emitRectOutline(track.x, track.y, track.w, track.h, 1.0f, Col::border());
     float prog = std::clamp(animTime / maxT, 0.0f, 1.0f);
     emitRect(track.x, track.y, track.w * prog, track.h, StudioFont::rgba(52, 52, 52, 180));
     emitRect(track.x + track.w * prog - 1.5f * density, track.y, 3.0f * density, track.h, Col::accent());
 
-    // The whole bar is a scrub surface (touchMode 14 in onTouch): drag anywhere on it and
-    // the playhead follows with frame snapping, so 1.14s is reachable by hand.
-    rAnimTrack = track;
-    animScrubMaxT = maxT;
-    addHitBox({track.x, track.y, track.w, track.h}, [this]() {
-        // The move handler already applied the time; a tap keeps the scrubbed position.
-    });
+    // Step scrub buttons along track (8 segments)
+    for (int s = 0; s < 8; ++s) {
+        float sw = track.w / 8.0f;
+        Rect seg{track.x + s * sw, track.y, sw, track.h};
+        addHitBox(seg, [this, s, maxT]() {
+            animPlaying = false;
+            animTime = ((float)s + 0.5f) / 8.0f * maxT;
+            if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode() && !activeAnim.frames.empty()) {
+                activeAnim.sample(animTime, *n);
+            }
+        });
+    }
 
-    if (ntracks > 0) {
-        const auto &keys = activeAnim.tracks[(size_t)animTrackIdx].keys;
-        for (const auto &kf : keys) {
-            float u = std::clamp(kf.t / maxT, 0.0f, 1.0f);
-            bool near = std::fabs(kf.t - animTime) < 0.08f;
-            emitRect(track.x + u * track.w - 2.0f * density, track.y + 2 * density,
-                     4.0f * density, track.h - 4 * density, near ? Col::accent() : Col::text());
-        }
-        float ky = track.y + track.h + 3 * density;
-        float kx = track.x;
-        for (size_t i = 0; i < keys.size(); ++i) {
-            if (ky + 16 * density > tlRect.y + tlRect.h) break;
-            std::string kl = fmtNum(keys[i].t) + "s";
+    // Draw keyframe diamonds/bars and quick-select chips below track
+    float ky = track.y + track.h + 4 * density;
+    float kx = track.x;
+    for (size_t i = 0; i < activeAnim.frames.size(); ++i) {
+        const auto &kf = activeAnim.frames[i];
+        float u = std::clamp(kf.t / maxT, 0.0f, 1.0f);
+        float mx = track.x + u * track.w;
+        emitRect(mx - 2.0f * density, track.y + 3 * density, 4.0f * density, track.h - 6 * density, Col::text());
+        if (ky + 16 * density <= tlRect.y + tlRect.h - 2) {
+            std::string kl = fmtNum(kf.t) + "s";
             float kw = std::max(28.0f * density, font.measureWidth(kl, 7.2f * density) + 8 * density);
-            if (kx + kw > tlRect.x + tlRect.w - pad) break;
-            bool near = std::fabs(keys[i].t - animTime) < 0.08f;
-            addBtn({kx, ky, kw, 16 * density}, kl, near ? Col::btnAct() : Col::btn(), Col::text(),
-                   7.2f * density, [this, i]() {
-                       if (animTrackIdx < 0 || animTrackIdx >= (int)activeAnim.tracks.size()) return;
-                       const auto &ks = activeAnim.tracks[(size_t)animTrackIdx].keys;
-                       if (i >= ks.size()) return;
-                       animPlaying = false;
-                       animTime = ks[i].t;
-                       animApplyActive(animTime);
-                   });
-            kx += kw + 3 * density;
+            if (kx + kw <= tlRect.x + tlRect.w - pad) {
+                bool nearT = std::fabs(kf.t - animTime) < 0.08f;
+                addBtn({kx, ky, kw, 16 * density}, kl, nearT ? Col::btnAct() : Col::btn(), Col::text(), 7.2f * density, [this, i]() {
+                    animPlaying = false;
+                    animTime = activeAnim.frames[i].t;
+                    if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode()) {
+                        activeAnim.sample(animTime, *n);
+                    }
+                });
+                kx += kw + 3 * density;
+            }
         }
     }
 }
@@ -3447,1283 +2597,6 @@ void StudioApp::buildCodeEditor(const Rect &area) {
     }
 }
 
-// =========================================================================
-// AI assistant (OpenRouter)
-// =========================================================================
-// The prompt is deliberately short: every extra kilobyte costs first-token latency, and the
-// models follow a compact protocol better than a long prose manual. The script example comes
-// from ai_examples.hpp, which CI compiles with the engine parser, so it is always valid.
-std::string StudioApp::aiEngineBrief() const {
-    std::string s = R"BRIEF(YOU ARE THE BUILT-IN AI OF OBSIDIAN CORE STUDIO, an Android 3D game engine and
-studio. You do not explain what the user could do: you DO it by returning actions that the
-studio executes immediately on the open project.
-You receive the whole conversation, so remember what was already asked and created. When the
-user says "ещё", "исправь", "а теперь", continue from the earlier turns.
-
-OUTPUT - exactly one JSON object, nothing else (no markdown, no code fences):
-{"say":"1-3 sentences in the user's language","actions":[...]}
-Questions get "actions":[]. Valid JSON only: double quotes, no trailing commas, \n inside strings.
-
-PUNCTUATION - ASCII only: write "-" instead of an em dash, "..." instead of the ellipsis
-character, straight quotes. Russian text only inside "say" and inside user visible label text.
-
-THE LANGUAGE IS OBSIDRONIUM - Lua-like, but it is NOT Roblox and NOT LÖVE. These do not exist
-and will break the game: game:GetService, Instance.new, Workspace, wait(), task.wait, spawn,
-script.Parent, Enum.*, CFrame, UDim2, TweenService, love.*, console.log, semicolons, braces.
-Only the API in this message exists.
-
-PROJECT (on the device)
-  main.obs              entry script, runs once at start; it loads scene.json and your modules
-  scene.json            node tree (you change it through actions)
-  scripts/*.obs,*.lua   game scripts, loaded with require('scripts.name') - both extensions work
-  animations/*.anim.json clips
-  assets/               images, panoramas, .gltf models
-New script files only come alive when something requires them: the studio adds the require to
-main.obs itself, so just write scripts/<name>.lua.
-
-NODES (op add/set). Services that always exist: World3D, Environment, Scripts, HUD, Camera3D.
-  classes: Box Wedge Sphere Cylinder Plane Part GltfModel Model Folder Camera3D
-           DirectionalLight3D PointLight3D StaticBody3D RigidBody3D CollisionBox
-           CollisionSphere Area3D Script TextLabel Frame
-  props: the ONLY dials. pos[x,y,z] center, size[x,y,z] full extent, rot[x,y,z] degrees,
-  color "#RRGGBB", transparent 0..0.95, collidable, static, visible, castShadow, segments 6..64,
-  fov 25..110 (Camera3D), energy/range (PointLight3D), modelPath (GltfModel), scriptPath
-  (Script), animPath/animAutoPlay/animLoop, text/textSize (TextLabel).
-  THE SKY (Environment node): clockTime 0..24, skyPreset "Day|Sunset|Night|Overcast|Space|Custom",
-  skyTop "#RRGGBB" (zenith), skyBottom "#RRGGBB" (horizon), skyTexture "assets/pano.jpg"
-  (equirect panorama) and skyRotation degrees. The sky lives in scene.json like everything else.
-  Units: 1 = 1 stud, Y is up, rotations in degrees.
-  material is a LABEL with no visual effect - the look comes from color, transparency, texture
-  and light. There is no bloom, no PBR, no shader material.
-
-ACTIONS
-  {"op":"add","parent":"World3D","name":"Wall","class":"Box","pos":[0,3,0],"size":[12,6,1],"color":"#8A8F98"}
-  {"op":"set","node":"Wall","rot":[0,90,0],"color":"#FF8800"}     node = name or id
-  {"op":"delete","node":"OldCube"}
-  {"op":"script","path":"scripts/spin.lua","content":"<FULL file source>"}
-  {"op":"anim","path":"animations/w.anim.json","fps":30,"length":2,"loop":true,
-   "tracks":[{"node":"Wall","name":"Wall","keys":[
-    {"t":0,"px":0,"py":3,"pz":0,"rx":0,"ry":0,"rz":0,"sx":12,"sy":6,"sz":1},
-    {"t":1,"px":0,"py":5,"pz":0,"rx":0,"ry":90,"rz":0,"sx":12,"sy":6,"sz":1}]}]}
-   key fields: t seconds (snapped to 1/fps), p* position, r* rotation degrees, s* size.
-  {"op":"cmd","cmd":"print(#world:GetChildren())"}   one console statement
-
-SCRIPT DIALECT
-  Blocks are indentation (4 spaces) and "end" is also accepted. "func name(args):" or
-  "function name(args)" both work. "local" is allowed but pointless. Comments start with "--".
-  Typed parameters are optional: func on_update(float dt):
-  ONLY THIS API:
-   require('scripts.obsidian_sdk'); sdk.Scene(); scene:GetNode('World3D');
-   sdk.load_scene('scene.json', world); scene:step(dt) every frame; scene.OnUpdate:Connect(fn)
-   node:FindFirstChild(name), node:GetChildren(), Node.new('Box', parent), node:Destroy()
-   node.Position/.Size/.Rotation (Vector3.new(x,y,z)), node.Color (Color3.fromRGB),
-   node.Transparency, node.Name, node.Parent
-   print, tostring, tonumber, #t, table.*, math.*, string.*, json.encode/decode, os.time, fs.*
-   on_touch(int id, float x, float y, bool down); screen_width(); screen_height();
-   draw_circle(x,y,r,r,g,b,a); draw_circle_outline(...); draw_text(text,x,y,size,r,g,b,a);
-   set_text_align("left"|"center")
-  Where the game logic goes: a function connected to scene.OnUpdate (or named on_update /
-  update) - never straight into the top of the file. scene:step(dt) must run every frame.
-  No "while true", no recursion without a depth limit, no busy waiting. Check for nil before use.
-  Scripts are compiled by the engine before they are saved: invalid syntax is rejected and the
-  error comes back to you. main.obs is protected - never send it; write scripts/<name>.lua.
-)BRIEF";
-    if (scriptLang == StudioLang::LUA) {
-        s += R"BRIEF(
-  THIS PROJECT IS PINNED TO PLAIN LUA SYNTAX. Write exactly that:
-   function name(args) ... end, local x = 1, if c then ... elseif ... else ... end,
-   for i = 1, n do ... end, while c do ... end.
-   Forbidden: "func", typed declarations ("float x = 0", "int n"), indentation-only blocks
-   (a line ending with ":" and no "end"), "elif". The engine rejects them in this mode.
-)BRIEF";
-    } else {
-        s += R"BRIEF(
-  THIS PROJECT USES OUR LUA (Obsidronium): everything above, plus "func name(args):" and
-   indentation blocks. TWO RULES THAT BREAK GAMES:
-   (1) a typed declaration at the top of a file ("float speed = 3") is LOCAL to that file.
-       To share a value between scripts write it without the type: "speed = 3".
-   (2) each required module must publish what others need as plain globals; see
-       scripts/camera.obs (cam_yaw, cam_pitch, cam_dist) and scripts/joystick.obs (move_x).
-)BRIEF";
-    }
-    s += R"BRIEF(
-
-WORKED EXAMPLE (valid, compiled by CI - copy this style):
-)";
-    s += AiExamples::kScript;
-    s += R"BRIEF(
-
-WORKFLOW
-1. Look at the project context (node tree, clips, script sources) and reuse the existing names.
-2. Decide the nodes, clips and scripts; prefer an "anim" clip for canned motion and a script
-   for logic (input, spawning, collisions).
-3. Emit few, complete actions. Never rewrite a file partially.
-4. ONE FEATURE = ONE FILE. Never put the whole game into one script: joystick input goes to
-   scripts/joystick.lua, camera to scripts/camera.lua, movement/physics to scripts/player.lua,
-   score/HUD to scripts/hud.lua, and so on. Each file under 60 lines, each its own "script"
-   action, and the modules share globals - define "func joy_update(dt):" in one and call it from
-   the file that owns scene.OnUpdate. A single 300-line file is a bug, not a shortcut.
-5. Keep the files small enough to read: if a file needs more than ~60 lines, split it.
-6. If a request cannot be done, do the closest thing and say so in "say".
-7. Never add permissions, network access, ads or installs to the game.
-)BRIEF";
-    return s;
-}
-
-std::string StudioApp::asciiOnly(const std::string &in) {
-    static const struct { const char *from; const char *to; } kMap[] = {
-        {"\xE2\x80\x94", "-"}, {"\xE2\x80\x93", "-"}, {"\xE2\x88\x92", "-"},
-        {"\xE2\x80\xA6", "..."}, {"\xE2\x80\x9C", "\""}, {"\xE2\x80\x9D", "\""},
-        {"\xE2\x80\x98", "'"}, {"\xE2\x80\x99", "'"}, {"\xC2\xAB", "\""}, {"\xC2\xBB", "\""},
-        {"\xC2\xA0", " "}, {"\xE2\x86\x92", "->"},
-    };
-    std::string out;
-    out.reserve(in.size());
-    for (size_t i = 0; i < in.size();) {
-        bool hit = false;
-        for (const auto &m : kMap) {
-            size_t len = std::strlen(m.from);
-            if (in.compare(i, len, m.from) == 0) {
-                out += m.to;
-                i += len;
-                hit = true;
-                break;
-            }
-        }
-        if (!hit) out.push_back(in[i++]);
-    }
-    return out;
-}
-
-std::string StudioApp::aiProjectContext() {
-    std::string ctx = "PROJECT CONTEXT\nname: " + currentProjectName +
-                      (currentIs3D ? "\ntype: 3D\n" : "\ntype: 2D\n");
-    if (SceneNode *sel = selectedNode())
-        ctx += "selected: " + sel->name + " (" + sel->className + ")\n";
-    ctx += "nodes:\n";
-    int budget = AiPrompt::kMaxNodes;
-    std::function<void(const SceneNode &, int)> walk = [&](const SceneNode &n, int depth) {
-        if (budget <= 0) return;
-        --budget;
-        ctx.append((size_t)std::min(depth, 6) * 2, ' ');
-        ctx += "- " + n.name + " (" + n.className + ")";
-        if (n.is3DNode()) {
-            ctx += " pos[" + fmtNum(n.posX) + "," + fmtNum(n.posY) + "," + fmtNum(n.posZ) + "]";
-            ctx += " size[" + fmtNum(n.sizeX) + "," + fmtNum(n.sizeY) + "," + fmtNum(n.sizeZ) + "]";
-        }
-        if (!n.scriptPath.empty()) ctx += " script=" + n.scriptPath;
-        if (!n.animPath.empty()) ctx += " anim=" + n.animPath;
-        if (!n.skyTexture.empty()) ctx += " sky=" + n.skyTexture;
-        ctx += "\n";
-        for (const auto &c : n.children) walk(c, depth + 1);
-    };
-    walk(scene.root, 0);
-    if (budget <= 0) ctx += "... (tree truncated)\n";
-
-    auto scripts = listScriptFiles();
-    if (!scripts.empty()) {
-        ctx += "script files: ";
-        for (size_t i = 0; i < scripts.size(); ++i) ctx += (i ? ", " : "") + scripts[i];
-        ctx += "\n";
-    }
-    auto anims = listAnimationFiles();
-    for (const auto &rel : anims) {
-        std::string full = currentProjectDir + "/" + rel;
-        AnimDoc doc;
-        if (AnimDoc::loadFromFile(full, doc)) {
-            ctx += "clip " + rel + ": " + std::to_string(doc.tracks.size()) + " tracks, " +
-                   fmtNum((float)doc.fps) + " fps, " + fmtNum(doc.length) + " s" +
-                   (doc.loop ? ", loop" : ", once") + "\n";
-        }
-    }
-    // Source of main.obs and of the scripts the nodes point at: lets the model patch real code.
-    auto dumpFile = [&](const std::string &rel, size_t limit) {
-        std::ifstream in(currentProjectDir + "/" + rel);
-        if (!in) return;
-        std::stringstream ss;
-        ss << in.rdbuf();
-        std::string src = ss.str();
-        if (src.size() > limit) src = src.substr(0, limit) + "\n-- (truncated)";
-        ctx += "\n--- " + rel + " ---\n" + src + "\n";
-    };
-    if (!scripts.empty()) {
-        bool mainDone = false;
-        for (size_t i = 0; i < scripts.size() && i < 4; ++i) {
-            if (scripts[i] == "main.obs" || scripts[i] == "main.lua") {
-                dumpFile(scripts[i], AiPrompt::kMainSourceCap);
-                mainDone = true;
-            }
-        }
-        if (!mainDone && scripts.size() > 0) {
-            if (std::find(scripts.begin(), scripts.end(), std::string("main.obs")) != scripts.end())
-                dumpFile("main.obs", AiPrompt::kMainSourceCap);
-        }
-        int extra = 0;
-        for (const auto &rel : scripts) {
-            if (rel == "main.obs" || rel == "main.lua") continue;
-            if (rel.find("obsidian_sdk") != std::string::npos) continue;
-            if (extra >= AiPrompt::kMaxScriptSources) break;
-            if (rel.rfind("scripts/", 0) != 0) continue;
-            dumpFile(rel, AiPrompt::kScriptSourceCap);
-            ++extra;
-        }
-    }
-    return ctx;
-}
-
-SceneNode *StudioApp::aiFindNode(const std::string &ref) {
-    if (ref.empty()) return nullptr;
-    if (SceneNode *byId = scene.findById(ref)) return byId;
-    std::function<SceneNode *(SceneNode &)> walk = [&](SceneNode &n) -> SceneNode * {
-        if (n.name == ref) return &n;
-        for (auto &c : n.children) {
-            if (SceneNode *r = walk(c)) return r;
-        }
-        return nullptr;
-    };
-    if (SceneNode *found = walk(scene.root)) return found;
-    std::string lower = ref;
-    for (char &ch : lower) ch = (char)std::tolower((unsigned char)ch);
-    std::function<SceneNode *(SceneNode &)> walk2 = [&](SceneNode &n) -> SceneNode * {
-        std::string ln = n.name;
-        for (char &ch : ln) ch = (char)std::tolower((unsigned char)ch);
-        if (ln == lower) return &n;
-        for (auto &c : n.children) {
-            if (SceneNode *r = walk2(c)) return r;
-        }
-        return nullptr;
-    };
-    return walk2(scene.root);
-}
-
-void StudioApp::aiApplyProps(SceneNode &n, const JsonVal &a) {
-    auto vec3 = [&](const char *key, float &x, float &y, float &z) {
-        const JsonVal *v = a.get(key);
-        if (!v || v->type != JsonVal::J_ARR || v->arr.size() < 3) return;
-        x = (float)v->arr[0].num;
-        y = (float)v->arr[1].num;
-        z = (float)v->arr[2].num;
-    };
-    std::string nm = a.s("name", "");
-    if (!nm.empty()) n.name = asciiOnly(nm);
-    vec3("pos", n.posX, n.posY, n.posZ);
-    vec3("size", n.sizeX, n.sizeY, n.sizeZ);
-    vec3("rot", n.rotX, n.rotY, n.rotZ);
-    std::string cls = a.s("class", "");
-    if (cls.empty()) cls = a.s("className", "");
-    if (!cls.empty() && n.className != "SceneTree") n.className = cls;
-    std::string colorStr = a.s("color", "");
-    if (!colorStr.empty()) {
-        uint32_t argb = 0;
-        if (parseHexColor(colorStr, argb)) n.argbColor = argb;
-    }
-    std::string mat = a.s("material", "");
-    if (!mat.empty()) n.material = mat;
-    if (a.get("transparent")) n.transparency = std::clamp((float)a.d("transparent", 0.0), 0.0f, 0.95f);
-    if (a.get("transparency")) n.transparency = std::clamp((float)a.d("transparency", 0.0), 0.0f, 0.95f);
-    if (a.get("collidable")) n.collidable = a.bl("collidable", n.collidable);
-    if (a.get("static")) n.staticBody = a.bl("static", n.staticBody);
-    if (a.get("visible")) n.visible = a.bl("visible", n.visible);
-    if (a.get("castShadow")) n.castShadow = a.bl("castShadow", n.castShadow);
-    if (a.get("segments")) n.segments = std::clamp((int)a.d("segments", n.segments), 6, 64);
-    if (a.get("fov")) n.fov = std::clamp((float)a.d("fov", n.fov), 20.0f, 120.0f);
-    if (a.get("energy")) n.energy = std::max(0.0f, (float)a.d("energy", n.energy));
-    if (a.get("range")) n.range = std::max(0.1f, (float)a.d("range", n.range));
-    bool timeChanged = false;
-    if (a.get("clockTime")) {
-        n.clockTime = std::clamp((float)a.d("clockTime", n.clockTime), 0.0f, 24.0f);
-        timeChanged = true;
-    }
-    std::string pres = a.s("skyPreset", "");
-    if (!pres.empty()) n.skyPreset = pres;
-    std::string sky = a.s("skyTexture", "");
-    if (!sky.empty()) {
-        n.skyTexture = sky;
-        loadSkyTexture(sky);
-    }
-    std::string animPath = a.s("animPath", "");
-    if (!animPath.empty()) n.animPath = animPath;
-    if (a.get("animAutoPlay")) n.animAutoPlay = a.bl("animAutoPlay", n.animAutoPlay);
-    if (a.get("animLoop")) n.animLoop = a.bl("animLoop", n.animLoop);
-    std::string scriptPath = a.s("scriptPath", "");
-    if (!scriptPath.empty()) n.scriptPath = scriptPath;
-    std::string text = a.s("text", "");
-    if (!text.empty()) n.text = text;
-    if (a.get("textSize")) n.textSize = std::clamp((float)a.d("textSize", n.textSize), 6.0f, 200.0f);
-    std::string modelPath = a.s("modelPath", "");
-    if (!modelPath.empty()) {
-        n.modelPath = modelPath;
-        applyNodeModel(n.id, modelPath);
-    }
-    // Time of day drives the sky gradient, which is derived rather than stored.
-    if (timeChanged) applyClockTimeToEnv(&n, true);
-    // Explicit sky colours come after the clock, so "make the sky dark blue" wins over the
-    // gradient the clock would have picked.
-    std::string skyTopStr = a.s("skyTop", "");
-    if (!skyTopStr.empty()) {
-        uint32_t c = 0;
-        if (parseHexColor(skyTopStr, c)) {
-            n.skyTopColor = c;
-            n.skyPreset = "Custom";
-        }
-    }
-    std::string skyBotStr = a.s("skyBottom", "");
-    if (!skyBotStr.empty()) {
-        uint32_t c = 0;
-        if (parseHexColor(skyBotStr, c)) {
-            n.skyBotColor = c;
-            n.skyPreset = "Custom";
-        }
-    }
-    if (a.get("skyRotation")) n.skyTextureRotation = (float)a.d("skyRotation", n.skyTextureRotation);
-}
-
-bool StudioApp::aiApplyAction(const JsonVal &a) {
-    if (a.type != JsonVal::J_OBJ) return false;
-    std::string op = a.s("op", "");
-    if (op == "add") {
-        std::string cls = a.s("class", "Box");
-        SceneNode *parent = aiFindNode(a.s("parent", "World3D"));
-        if (!parent) parent = scene.findService("World3D");
-        if (!parent) return false;
-        std::string nodeName = asciiOnly(a.s("name", ""));
-        if (nodeName.empty()) nodeName = cls;
-        SceneNode node = StudioScene::makeNode(scene.genId(), nodeName, cls);
-        if (cls == "Script") {
-            std::string sp = a.s("scriptPath", "");
-            node.scriptPath = sp.empty() ? "scripts/ai_script.lua" : sp;
-        }
-        aiApplyProps(node, a);
-        if (cls == "TextLabel" && node.textSize < 10) node.textSize = 24;
-        std::string addedId = node.id;
-        std::string addedName = node.name;
-        parent->children.push_back(std::move(node));
-        aiCreatedThisTurn.insert(addedId);
-        selectedId = addedId;
-        camTargetX = parent->children.back().posX;
-        camTargetY = parent->children.back().posY;
-        camTargetZ = parent->children.back().posZ;
-        aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("add ") + cls + " '" + addedName + "'";
-        appendOutput("AI: added " + cls + " '" + addedName + "'", Col::green());
-        return true;
-    }
-    if (op == "set") {
-        SceneNode *n = aiFindNode(a.s("node", ""));
-        if (!n) return false;
-        aiApplyProps(*n, a);
-        aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("set ") + n->name;
-        appendOutput("AI: updated '" + n->name + "'", Col::green());
-        return true;
-    }
-    if (op == "delete") {
-        SceneNode *n = aiFindNode(a.s("node", ""));
-        if (!n || n == &scene.root) return false;
-        std::string name = n->name;
-        std::string id = n->id;
-        // Only what this answer created, or an explicit "delete X" from the user, may remove parts.
-        if (!aiTurnMayDelete && aiCreatedThisTurn.find(id) == aiCreatedThisTurn.end()) {
-            ++aiSkippedDeletes;
-            appendOutput("AI: kept '" + name + "' - say \"delete " + name + "\" to remove it",
-                         Col::muted());
-            return false;
-        }
-        if (SceneNode *parent = scene.findParentOf(id)) {
-            auto &kids = parent->children;
-            kids.erase(std::remove_if(kids.begin(), kids.end(),
-                                      [&](const SceneNode &c) { return c.id == id; }), kids.end());
-            if (selectedId == id) selectedId.clear();
-            aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("delete ") + name;
-            appendOutput("AI: deleted '" + name + "'", Col::green());
-            return true;
-        }
-        return false;
-    }
-    if (op == "script") {
-        std::string rel = a.s("path", "scripts/ai_script.lua");
-        std::string content = asciiOnly(a.s("content", ""));
-        if (rel.empty() || content.empty()) return false;
-        std::string err;
-        if (!aiWriteScript(rel, content, err)) {
-            aiLastScriptError = err;
-            appendOutput("AI: rejected " + err, Col::red());
-            return false;
-        }
-        return true;
-    }
-    if (op == "anim") {
-        std::string rel = a.s("path", "");
-        if (rel.empty()) return false;
-        for (char &ch : rel) if (ch == '\\') ch = '/';
-        if (rel.find("..") != std::string::npos) return false;
-        AnimDoc doc;
-        doc.name = asciiOnly(a.s("name", ""));
-        if (doc.name.empty()) {
-            std::string nm = rel;
-            auto sl = nm.find_last_of('/');
-            if (sl != std::string::npos) nm = nm.substr(sl + 1);
-            auto dot = nm.find(".anim.json");
-            if (dot != std::string::npos) nm = nm.substr(0, dot);
-            doc.name = nm;
-        }
-        doc.loop = a.bl("loop", true);
-        doc.fps = std::clamp((int)a.d("fps", 30.0), 1, 240);
-        doc.length = std::max(0.0f, (float)a.d("length", 0.0));
-        if (const JsonVal *tracks = a.get("tracks"); tracks && tracks->type == JsonVal::J_ARR) {
-            for (const auto &t : tracks->arr) {
-                AnimTrack tr;
-                std::string ref = t.s("node", "");
-                if (SceneNode *owner = aiFindNode(ref)) {
-                    tr.nodeId = owner->id;
-                    tr.nodeName = owner->name;
-                } else {
-                    tr.nodeName = t.s("name", "");
-                    if (tr.nodeName.empty()) tr.nodeName = ref.empty() ? "Part" : ref;
-                }
-                if (const JsonVal *keys = t.get("keys"); keys && keys->type == JsonVal::J_ARR) {
-                    for (const auto &k : keys->arr) {
-                        AnimKeyframe kf;
-                        kf.t = (float)k.d("t", 0.0);
-                        kf.px = (float)k.d("px", 0.0); kf.py = (float)k.d("py", 0.0); kf.pz = (float)k.d("pz", 0.0);
-                        kf.rx = (float)k.d("rx", 0.0); kf.ry = (float)k.d("ry", 0.0); kf.rz = (float)k.d("rz", 0.0);
-                        kf.sx = (float)k.d("sx", 2.0); kf.sy = (float)k.d("sy", 2.0); kf.sz = (float)k.d("sz", 2.0);
-                        kf.t = doc.snap(kf.t);
-                        tr.keys.push_back(kf);
-                    }
-                    tr.sortKeys();
-                }
-                if (!tr.keys.empty()) doc.tracks.push_back(std::move(tr));
-            }
-        }
-        if (doc.tracks.empty()) return false;
-        std::string full = currentProjectDir + "/" + rel;
-        auto slash = full.find_last_of('/');
-        if (slash != std::string::npos) mkdir(full.substr(0, slash).c_str(), 0755);
-        if (!doc.saveToFile(full)) return false;
-        animDocCache[rel] = doc;
-        activeAnimFile = rel;
-        activeAnim = doc;
-        animTrackIdx = 0;
-        animTime = 0.0f;
-        aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("anim ") + rel;
-        appendOutput("AI: animation " + rel + " (" + std::to_string(doc.tracks.size()) +
-                         " tracks, " + std::to_string(doc.fps) + " fps)", Col::green());
-        return true;
-    }
-    if (op == "cmd") {
-        std::string cmd = a.s("cmd", "");
-        if (cmd.empty()) return false;
-        execCommand(cmd);
-        appendOutput("AI: " + cmd, Col::muted());
-        return true;
-    }
-    return false;
-}
-
-static int countNodesStatic(const SceneNode &n);
-
-bool StudioApp::aiApplyResponse(const std::string &content) {
-    std::string text = content;
-    auto fence = text.find("```");
-    if (fence != std::string::npos) {
-        auto nl = text.find('\n', fence);
-        if (nl != std::string::npos) text = text.substr(nl + 1);
-        auto endFence = text.rfind("```");
-        if (endFence != std::string::npos) text = text.substr(0, endFence);
-    }
-    auto first = text.find('{');
-    auto last = text.rfind('}');
-    JsonVal j;
-    if (first != std::string::npos && last != std::string::npos && last > first)
-        j = MiniJson::parse(text.substr(first, last - first + 1));
-    if (j.type != JsonVal::J_OBJ) return false;
-
-    std::string say = asciiOnly(j.s("say", ""));
-    if (!say.empty()) appendOutput("AI: " + say, Col::accent());
-    aiActionSummary.clear();
-    int applied = 0, failed = 0;
-    int total = 0;
-    if (const JsonVal *acts = j.get("actions"); acts && acts->type == JsonVal::J_ARR) {
-        total = (int)acts->arr.size();
-        for (const auto &a : acts->arr) {
-            if (aiApplyAction(a)) ++applied;
-            else ++failed;
-        }
-    }
-    aiAppliedActions = applied;
-    obsidianSetBreadcrumb("ai_apply");
-    // Safety net: a model that "starts over" can quietly drop most of the scene. If the node
-    // count collapses without an explicit delete request, put the snapshot back instead of
-    // keeping the loss. This is the "добавил поезд, а потом всё вернулось назад" bug.
-    int nodesAfter = countNodesStatic(scene.root);
-    if (applied > 0 && !aiTurnMayDelete && AiGuards::dropsTooMuch(aiSceneNodesBefore, nodesAfter)) {
-        std::ifstream backup(currentProjectDir + "/_ai_backup/scene.json", std::ios::binary);
-        if (backup) {
-            std::stringstream ss;
-            ss << backup.rdbuf();
-            std::ofstream out(currentProjectDir + "/scene.json", std::ios::binary | std::ios::trunc);
-            if (out) {
-                out << ss.str();
-                out.close();
-                scene = StudioScene::loadOrCreate(currentProjectDir);
-                if (currentIs3D && scene.ensureEnvironment())
-                    scene.saveToFile(currentProjectDir + "/scene.json");
-                appendOutput("AI: that answer would have removed " +
-                                 std::to_string(aiSceneNodesBefore - nodesAfter) +
-                                 " part(s), so the scene was restored from the snapshot",
-                             Col::red());
-                aiPushMsg(false, "[scene restored: the answer tried to drop existing parts]");
-                aiStatus = "Scene restored - nothing was lost";
-                aiBusy = false;
-                return true;
-            }
-        }
-    }
-    if (applied > 0) {
-        scene.saveToFile(currentProjectDir + "/scene.json");
-        if (!animAutoKeyDirty) animSaveActive();
-    }
-    aiStatus = "Applied " + std::to_string(applied) + " action" + (applied == 1 ? "" : "s");
-    if (failed > 0) aiStatus += ", " + std::to_string(failed) + " skipped";
-    if (aiSkippedDeletes > 0)
-        aiStatus += ", kept " + std::to_string(aiSkippedDeletes) + " existing part(s)";
-    // The chat remembers what the model did, not the raw JSON: that keeps the next turn
-    // cheap while still telling the model which files and nodes it created.
-    std::string memory = say;
-    if (!aiActionSummary.empty()) {
-        memory += (memory.empty() ? "" : "\n");
-        memory += "[done: " + aiActionSummary + "]";
-    }
-    if (memory.empty()) memory = total > 0 ? "[no action was applied]" : "[answer]";
-    aiPushMsg(false, memory);
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// Safety net for AI-generated code: syntax check, backups, crash recovery.
-// ---------------------------------------------------------------------------
-// Parser-only validation with the engine's own front end (no execution), so a broken
-// script can never reach the JIT and take the process down.
-bool StudioApp::validateScripts(std::string &firstError) {
-    auto scripts = listScriptFiles();
-    for (const auto &rel : scripts) {
-        std::ifstream in(currentProjectDir + "/" + rel, std::ios::binary);
-        if (!in) continue;
-        std::stringstream ss;
-        ss << in.rdbuf();
-        std::string src = ss.str();
-        if (src.empty()) continue;
-        char *err = nullptr;
-        int ok = obsidian_check(src.c_str(), rel.c_str(), &err);
-        if (!ok) {
-            firstError = rel + ": " + (err ? err : "syntax error");
-            if (err) obsidian_free(err);
-            return false;
-        }
-        if (err) obsidian_free(err);
-        // The project can be pinned to strict Lua syntax; then Obsidronium-only sugar is an
-        // error with the line to fix it, instead of silently working in one dialect only.
-        // main.obs and the SDK are generated by the studio, so they are not held to the dialect.
-        const bool engineFile = rel == "main.obs" || rel == "scripts/obsidian_sdk.obs" ||
-                                rel == "scripts/studio_sdk.lua";
-        std::string langIssue = engineFile ? std::string() : StudioLang::firstBlockingIssue(scriptLang, src);
-        if (!langIssue.empty()) {
-            firstError = rel + " (" + StudioLang::name(scriptLang) + " mode): " + langIssue;
-            return false;
-        }
-    }
-    return true;
-}
-
-// Every file the AI is about to overwrite is copied to _ai_backup/<relative path> first,
-// so "Undo AI" and the crash recovery on the next launch can put the project back.
-void StudioApp::aiBackupFile(const std::string &rel) {
-    if (rel.empty() || currentProjectDir.empty()) return;
-    if (rel.find("..") != std::string::npos) return;
-    std::string src = currentProjectDir + "/" + rel;
-    std::ifstream in(src, std::ios::binary);
-    if (!in) return;
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string data = ss.str();
-    std::string dst = currentProjectDir + "/_ai_backup/" + rel;
-    auto slash = dst.find_last_of('/');
-    if (slash != std::string::npos) {
-        std::string dir = dst.substr(0, slash);
-        // mkdir -p
-        std::string acc;
-        for (size_t i = 1; i < dir.size(); ++i) {
-            if (dir[i] == '/') { acc = dir.substr(0, i); mkdir(acc.c_str(), 0755); }
-        }
-        mkdir(dir.c_str(), 0755);
-    }
-    std::ofstream out(dst, std::ios::binary | std::ios::trunc);
-    if (out) out.write(data.data(), (std::streamsize)data.size());
-}
-
-int StudioApp::restoreAiBackups(bool report) {
-    std::string base = currentProjectDir + "/_ai_backup";
-    DIR *d = opendir(base.c_str());
-    if (!d) return 0;
-    int restored = 0;
-    std::vector<std::string> dirs{""};
-    std::function<void(const std::string &)> walk = [&](const std::string &rel) {
-        std::string full = base + (rel.empty() ? "" : "/" + rel);
-        DIR *dd = opendir(full.c_str());
-        if (!dd) return;
-        struct dirent *e;
-        while ((e = readdir(dd)) != nullptr) {
-            std::string name = e->d_name;
-            if (name == "." || name == "..") continue;
-            std::string childRel = rel.empty() ? name : rel + "/" + name;
-            std::string childFull = base + "/" + childRel;
-            struct stat st{};
-            if (stat(childFull.c_str(), &st) != 0) continue;
-            if (S_ISDIR(st.st_mode)) {
-                walk(childRel);
-                continue;
-            }
-            std::ifstream in(childFull, std::ios::binary);
-            if (!in) continue;
-            std::stringstream ss;
-            ss << in.rdbuf();
-            std::string data = ss.str();
-            std::string target = currentProjectDir + "/" + childRel;
-            auto slash = target.find_last_of('/');
-            if (slash != std::string::npos) mkdir(target.substr(0, slash).c_str(), 0755);
-            std::ofstream out(target, std::ios::binary | std::ios::trunc);
-            if (!out) continue;
-            out.write(data.data(), (std::streamsize)data.size());
-            out.close();
-            ++restored;
-        }
-        closedir(dd);
-    };
-    walk("");
-    closedir(d);
-    if (restored > 0) {
-        std::string cmd = "rm -rf '" + base + "'";
-        (void)system(cmd.c_str());
-        if (!currentProjectDir.empty()) {
-            scene = StudioScene::loadOrCreate(currentProjectDir);
-            if (currentIs3D && scene.ensureEnvironment())
-                scene.saveToFile(currentProjectDir + "/scene.json");
-            animDocCache.clear();
-            activeAnim = AnimDoc{};
-            activeAnimFile.clear();
-        }
-        if (report)
-            appendOutput("Restored " + std::to_string(restored) + " file(s) from the AI backup",
-                         Col::green());
-    }
-    return restored;
-}
-
-// "Delete that", "remove the walls", "убери куб": only an explicit request may remove existing
-// nodes. Models like to "clean up" the scene while doing something else, which used to wipe work.
-bool StudioApp::aiTextAsksToDelete(const std::string &text) { return AiGuards::textAsksToDelete(text); }
-
-static int countNodesStatic(const SceneNode &n) {
-    int total = 1;
-    for (const auto &c : n.children) total += countNodesStatic(c);
-    return total;
-}
-
-// A script written by the AI exists as a file and a tab, but the Explorer draws the scene tree,
-// so without a node the file looked missing ("я его сверху вижу, а в панельке нет").
-void StudioApp::aiRegisterScriptNode(const std::string &rel) {
-    if (rel.empty() || currentProjectDir.empty()) return;
-    bool present = false;
-    std::function<void(const SceneNode &)> scan = [&](const SceneNode &n) {
-        if (n.scriptPath == rel) present = true;
-        for (const auto &c : n.children) scan(c);
-    };
-    scan(scene.root);
-    if (present) return;
-    SceneNode *service = scene.findService("Scripts");
-    if (!service) {
-        SceneNode scripts = StudioScene::makeNode(scene.genId(), "Scripts", "Scripts");
-        scripts.expanded = true;
-        scene.root.children.push_back(std::move(scripts));
-        service = &scene.root.children.back();
-    }
-    std::string stem = rel;
-    auto slash = stem.find_last_of('/');
-    if (slash != std::string::npos) stem = stem.substr(slash + 1);
-    auto dot = stem.find('.');
-    if (dot != std::string::npos) stem = stem.substr(0, dot);
-    if (stem.empty()) stem = "Script";
-    SceneNode node = StudioScene::makeNode(scene.genId(), stem, "Script");
-    node.scriptPath = rel;
-    service->children.push_back(std::move(node));
-    service->expanded = true;
-    scene.saveToFile(currentProjectDir + "/scene.json");
-    appendOutput("AI: '" + stem + "' is in the Scripts folder of the tree", Col::muted());
-}
-
-// Writes one script through the guard: syntax check, main.obs protection, backup.
-// "main.obs" is never replaced by the AI: its content is stored as an extra module and
-// a single require() line is injected, so the entry point of the template keeps working.
-bool StudioApp::aiWriteScript(const std::string &relIn, const std::string &contentIn,
-                              std::string &err) {
-    std::string rel = relIn;
-    for (char &ch : rel) if (ch == '\\') ch = '/';
-    while (!rel.empty() && rel.front() == '/') rel.erase(rel.begin());
-    if (rel.empty() || rel.find("..") != std::string::npos) {
-        err = "invalid script path";
-        return false;
-    }
-    std::string content = contentIn;
-    bool isEntry = (rel == "main.obs" || rel == "main.lua");
-    if (isEntry) {
-        static int entrySeq = 0;
-        ++entrySeq;
-        rel = "scripts/ai_main_" + std::to_string(entrySeq) + ".lua";
-        appendOutput("AI: main.obs is protected, stored as " + rel + " and require()d",
-                     Col::muted());
-    }
-    char *e = nullptr;
-    if (!obsidian_check(content.c_str(), rel.c_str(), &e)) {
-        err = std::string(rel) + ": " + (e ? e : "syntax error");
-        if (e) obsidian_free(e);
-        return false;
-    }
-    if (e) obsidian_free(e);
-    aiBackupFile(rel);
-    std::string full = currentProjectDir + "/" + rel;
-    auto slash = full.find_last_of('/');
-    if (slash != std::string::npos) mkdir(full.substr(0, slash).c_str(), 0755);
-    std::ofstream out(full, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        err = "cannot write " + rel;
-        return false;
-    }
-    out << content;
-    out.close();
-    if (isEntry) {
-        std::string module = rel;
-        if (module.size() > 4 && module.compare(module.size() - 4, 4, ".lua") == 0)
-            module = module.substr(0, module.size() - 4);
-        if (module.rfind("scripts/", 0) == 0) module = module.substr(8);
-        aiInjectRequire("scripts." + module);
-    }
-    aiActionSummary += (aiActionSummary.empty() ? "" : ", ") + std::string("script ") + rel;
-    pushGameConsole("AI wrote " + rel, false);
-    // Make the generated file reachable: it shows up as a tab in the script bar immediately,
-    // and as a Script node in the Explorer tree (that is what the panel draws).
-    if (std::find(openScripts.begin(), openScripts.end(), rel) == openScripts.end())
-        openScripts.push_back(rel);
-    aiRegisterScriptNode(rel);
-    appendOutput("AI: wrote " + rel + " (" + std::to_string(content.size()) + " bytes, syntax ok)",
-                 Col::green());
-    return true;
-}
-
-// Makes sure main.obs/main.lua loads `module` exactly once, appending the require at the end.
-bool StudioApp::aiInjectRequire(const std::string &module) {
-    std::string rel;
-    if (std::ifstream(currentProjectDir + "/main.obs")) rel = "main.obs";
-    else if (std::ifstream(currentProjectDir + "/main.lua")) rel = "main.lua";
-    else return false;
-    std::string full = currentProjectDir + "/" + rel;
-    std::ifstream in(full, std::ios::binary);
-    if (!in) return false;
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string src = ss.str();
-    in.close();
-    if (src.find("require('" + module + "')") != std::string::npos) return true;
-    std::string line = "\nrequire('" + module + "')\n";
-    std::string merged = src;
-    if (!merged.empty() && merged.back() != '\n') merged.push_back('\n');
-    merged += line;
-    char *e = nullptr;
-    bool ok = obsidian_check(merged.c_str(), rel.c_str(), &e) != 0;
-    if (e) obsidian_free(e);
-    std::string backup = rel + ".before_ai";
-    if (!ok) {
-        // Keep the entry point intact no matter what: the require goes first, after the header.
-        auto firstLine = merged.find('\n');
-        if (firstLine == std::string::npos) return false;
-        appendOutput("AI: entry script left unchanged (require could not be merged)", Col::red());
-        return false;
-    }
-    // Only back up the very first time, so repeated AI turns still undo to the original.
-    if (!std::ifstream(currentProjectDir + "/_ai_backup/" + rel)) aiBackupFile(rel);
-    (void)backup;
-    std::ofstream out(full, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out << merged;
-    out.close();
-    return true;
-}
-
-void StudioApp::onGameSaved(bool ok, const std::string &msg) {
-    appendOutput(msg, ok ? Col::green() : Col::red());
-    aiStatus = msg;
-}
-
-// ---------------------------------------------------------------------------
-// Chat memory
-// ---------------------------------------------------------------------------
-void StudioApp::aiPushMsg(bool user, const std::string &textIn) {
-    if (textIn.empty()) return;
-    std::string text = textIn;
-    const size_t limit = user ? 4000 : 3000;
-    if (text.size() > limit) text = text.substr(0, limit) + "\n...";
-    AiMsg m;
-    m.user = user;
-    m.text = text;
-    aiChatLog.push_back(std::move(m));
-    if (aiChatLog.size() > 60)
-        aiChatLog.erase(aiChatLog.begin(), aiChatLog.begin() + (aiChatLog.size() - 60));
-    aiChatScroll = 0;
-    aiSaveChat();
-}
-
-void StudioApp::aiSaveChat() {
-    if (currentProjectDir.empty()) return;
-    std::string json = "[\n";
-    for (size_t i = 0; i < aiChatLog.size(); ++i) {
-        json += "  {\"role\":\"";
-        json += aiChatLog[i].user ? "user" : "assistant";
-        json += "\",\"text\":" + MiniJson::esc(aiChatLog[i].text) + "}";
-        if (i + 1 < aiChatLog.size()) json += ",";
-        json += "\n";
-    }
-    json += "]\n";
-    std::ofstream out(currentProjectDir + "/ai_chat.json", std::ios::trunc);
-    if (out) out << json;
-    aiChatProject = currentProjectName;
-}
-
-void StudioApp::aiLoadChat() {
-    aiChatLog.clear();
-    aiChatScroll = 0;
-    aiChatProject = currentProjectName;
-    if (currentProjectDir.empty()) return;
-    std::ifstream in(currentProjectDir + "/ai_chat.json");
-    if (!in) return;
-    std::stringstream ss;
-    ss << in.rdbuf();
-    JsonVal j = MiniJson::parse(ss.str());
-    if (j.type != JsonVal::J_ARR) return;
-    for (const auto &m : j.arr) {
-        if (m.type != JsonVal::J_OBJ) continue;
-        AiMsg msg;
-        msg.user = m.s("role", "assistant") == "user";
-        msg.text = m.s("text", "");
-        if (!msg.text.empty()) aiChatLog.push_back(std::move(msg));
-    }
-}
-
-void StudioApp::aiClearChat() {
-    aiChatLog.clear();
-    aiChatScroll = 0;
-    aiStatus.clear();
-    aiSaveChat();
-}
-
-// The whole conversation plus a fresh project snapshot, as an OpenRouter messages array.
-// The static brief is cached: it is ~7 KB of literal text that only changes when the project or
-// the scripting dialect changes, and rebuilding it on every turn was pure waste.
-std::string StudioApp::aiBuildMessages(const std::string &extraSystem) {
-    if (aiBriefCache.empty() || aiBriefLang != scriptLang || aiBriefProject != currentProjectName) {
-        aiBriefCache = aiEngineBrief();
-        aiBriefLang = scriptLang;
-        aiBriefProject = currentProjectName;
-    }
-    std::string system = aiBriefCache;
-    system += "\n\n" + aiProjectContext();
-    if (!extraSystem.empty()) system += "\n\n" + extraSystem;
-    system = AiPrompt::fitToBudget(system);
-    std::string json = "[{\"role\":\"system\",\"content\":" + MiniJson::esc(system) + "}";
-    size_t start = AiPrompt::historyStart(aiChatLog.size());
-    for (size_t i = start; i < aiChatLog.size(); ++i) {
-        const AiMsg &m = aiChatLog[i];
-        std::string text = AiPrompt::clampText(
-            m.text, (size_t)(m.user ? AiPrompt::kUserCap : AiPrompt::kAssistantCap));
-        json += ",{\"role\":\"";
-        json += m.user ? "user" : "assistant";
-        json += "\",\"content\":" + MiniJson::esc(text) + "}";
-    }
-    json += "]";
-    return json;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Effort slider (the card with the bolt, the title and the blue track).
-//
-// Looks like a phone settings control: rounded card, badge with a bolt, a blue title, the model
-// under it and a track whose filled part is accent blue with a white thumb. Dragging the thumb
-// shows a small bubble above it ("Speed 1.5x / More usage"), so the trade-off is visible while
-// moving instead of after the answer arrives. Tapping anywhere on the track jumps to that stop.
-// ---------------------------------------------------------------------------------------------
-static const char *kEffortNames[] = {"Low", "Normal", "High", "Very high"};
-static const char *kEffortSpeed[] = {"2.0x", "1.5x", "1.0x", "0.7x"};
-static const int kEffortTokens[] = {700, 1500, 2600, 4000};
-
-int StudioApp::aiEffort() const {
-    int stops = aiEffortStops();
-    int i = (int)std::lround(std::clamp(aiEffortT, 0.0f, 1.0f) * (float)(stops - 1));
-    return std::clamp(i, 0, stops - 1);
-}
-
-int StudioApp::aiMaxTokens() const { return kEffortTokens[aiEffort()]; }
-
-void StudioApp::setAiEffortFromX(float px) {
-    if (rEffortTrack.w <= 1.0f) return;
-    aiEffortT = std::clamp((px - rEffortTrack.x) / rEffortTrack.w, 0.0f, 1.0f);
-}
-
-void StudioApp::snapAiEffort() {
-    int stops = aiEffortStops();
-    aiEffortT = (float)aiEffort() / (float)(stops - 1);
-    saveAiSettings();
-}
-
-void StudioApp::loadAiSettings() {
-    std::ifstream in(projectsRoot + "/ai.json");
-    if (!in) return;
-    std::stringstream ss;
-    ss << in.rdbuf();
-    JsonVal j = MiniJson::parse(ss.str());
-    if (j.type != JsonVal::J_OBJ) return;
-    aiEffortT = std::clamp((float)j.d("effort", (double)aiEffortT), 0.0f, 1.0f);
-}
-
-void StudioApp::saveAiSettings() {
-    char buf[96];
-    std::snprintf(buf, sizeof(buf), "{\n  \"effort\": %.4f\n}\n", aiEffortT);
-    std::ofstream out(projectsRoot + "/ai.json", std::ios::trunc);
-    if (out) out << buf;
-}
-
-void StudioApp::drawEffortCard(const Rect &card, float pxSize) {
-    const float rad = 12.0f * density;
-    const int effort = aiEffort();
-    emitRoundRect(card.x, card.y, card.w, card.h, rad, Col::panel());
-    emitRoundRect(card.x, card.y, card.w, card.h, rad, StudioFont::rgba(255, 255, 255, 10));
-
-    // Badge with a bolt.
-    float badge = 30.0f * density;
-    Rect rBadge{card.x + 10.0f * density, card.y + 9.0f * density, badge, badge};
-    emitRoundRect(rBadge.x, rBadge.y, rBadge.w, rBadge.h, 8.0f * density, Col::btn());
-    {
-        float cx = rBadge.x + rBadge.w * 0.5f;
-        float cy = rBadge.y + rBadge.h * 0.5f;
-        float s = badge * 0.42f;
-        uint32_t bolt = Col::accent();
-        emitTriangle(cx + 0.10f * s, cy - 1.05f * s, cx - 0.62f * s, cy + 0.16f * s,
-                     cx - 0.02f * s, cy + 0.16f * s, bolt);
-        emitTriangle(cx - 0.10f * s, cy + 1.05f * s, cx + 0.62f * s, cy - 0.16f * s,
-                     cx + 0.02f * s, cy - 0.16f * s, bolt);
-    }
-
-    float titleX = rBadge.x + rBadge.w + 9.0f * density;
-    emitText(kEffortNames[effort], titleX, card.y + 8.0f * density, 11.0f * density,
-             Col::accent(), card.w - (titleX - card.x) - 44.0f * density);
-    std::string sub = aiModel.empty() ? std::string("no model") : aiModel;
-    if (sub.size() > 30) sub = sub.substr(0, 29) + "..";
-    emitText(sub + "  >", titleX, card.y + 24.0f * density, 7.4f * density, Col::muted(),
-             card.w - (titleX - card.x) - 12.0f * density);
-
-    // Refresh arrow on the right, like the screenshot's reset control.
-    float raX = card.x + card.w - 30.0f * density;
-    float raY = card.y + 12.0f * density;
-    emitCircleOutline(raX + 7.0f * density, raY + 7.0f * density, 6.0f * density,
-                      1.6f * density, Col::muted());
-    addHitBox({raX - 6.0f * density, raY - 6.0f * density, 26.0f * density, 26.0f * density},
-              [this]() { aiEffortT = 0.3334f; saveAiSettings(); });
-
-    // Track.
-    float trackH = 15.0f * density;
-    float trackY = card.y + card.h - trackH - 9.0f * density;
-    float trackX = card.x + 10.0f * density;
-    float trackW = card.w - 20.0f * density;
-    rEffortTrack = {trackX, trackY, trackW, trackH};
-    emitRoundRect(trackX, trackY, trackW, trackH, trackH * 0.5f, Col::btn());
-    float t = std::clamp(aiEffortT, 0.0f, 1.0f);
-    float fillW = std::max(trackH, trackW * t);
-    emitRoundRect(trackX, trackY, fillW, trackH, trackH * 0.5f, Col::accent());
-    // Three faint dots in the filled part, as in the reference.
-    for (int i = 0; i < 3; ++i) {
-        if (fillW < 46.0f * density) break;
-        emitCircle(trackX + 16.0f * density + (float)i * 9.0f * density,
-                   trackY + trackH * 0.5f, 1.3f * density, StudioFont::rgba(255, 255, 255, 120));
-    }
-    // Thumb.
-    float thumbR = std::max(9.0f * density, trackH * 0.62f);
-    float thumbX = std::clamp(trackX + trackW * t, trackX + thumbR * 0.5f, trackX + trackW - thumbR * 0.5f);
-    float thumbY = trackY + trackH * 0.5f;
-    emitCircle(thumbX, thumbY, thumbR + 1.0f * density, StudioFont::rgba(0, 0, 0, 60));
-    emitCircle(thumbX, thumbY, thumbR, StudioFont::rgba(255, 255, 255, 255));
-
-    // Bubble while dragging: what this setting costs.
-    if (aiEffortActive) {
-        float w = 132.0f * density;
-        float h = 34.0f * density;
-        float bx = std::clamp(thumbX - w * 0.5f, card.x, card.x + card.w - w);
-        float by = card.y - h - 4.0f * density;
-        emitRoundRect(bx, by, w, h, 9.0f * density, StudioFont::rgba(17, 24, 39, 245));
-        emitText(std::string("Speed ") + kEffortSpeed[effort], bx + 9.0f * density,
-                 by + 6.0f * density, 8.6f * density, StudioFont::rgba(255, 255, 255, 255),
-                 w - 18.0f * density);
-        emitText("More usage", bx + 9.0f * density, by + 19.0f * density, 7.4f * density,
-                 StudioFont::rgba(203, 213, 225, 255), w - 18.0f * density);
-    }
-    // Whole track is a hit area: tap to jump, drag the thumb to sweep.
-    addHitBox(rEffortTrack, [this]() {});
-}
-
-void StudioApp::aiRequest(const std::string &extraSystem) {
-    if (!callbacks.aiChat) {
-        aiBusy = false;
-        aiStatus = "Network bridge unavailable";
-        return;
-    }
-    obsidianSetBreadcrumb("ai_chat");
-    callbacks.aiChat(aiKey, aiModel, aiBuildMessages(extraSystem), aiMaxTokens());
-}
-
-// Wraps the conversation and paints the visible page. Scrolling is measured in lines from
-// the newest message, so the newest answer is always on screen after a reply.
-void StudioApp::renderAiChat(float x, float y, float w, float h, float pxSize) {
-    float maxW = w - 22.0f * density;
-    // Re-wrap only when something actually changed: the size of the log, the size of the newest
-    // message, the panel width, the font size or the busy marker.
-    unsigned long long key = 1469598103934665603ull;
-    auto mix = [&key](unsigned long long v) {
-        key ^= v;
-        key *= 1099511628211ull;
-    };
-    mix((unsigned long long)aiChatLog.size());
-    mix((unsigned long long)maxW);
-    mix((unsigned long long)(pxSize * 100.0f));
-    mix(aiBusy ? 1u : 0u);
-    if (!aiChatLog.empty()) mix((unsigned long long)aiChatLog.back().text.size());
-    if (key != aiLinesKey) {
-        aiLinesKey = key;
-        aiLines.clear();
-        buildAiLines(maxW, pxSize);
-    }
-    const std::vector<AiLine> &lines = aiLines;
-    float lineH = pxSize + 3.0f * density;
-    int visible = std::max(1, (int)(h / lineH));
-    int total = (int)lines.size();
-    int maxScroll = std::max(0, total - visible);
-    if (aiChatScroll > maxScroll) aiChatScroll = maxScroll;
-    if (aiChatScroll < 0) aiChatScroll = 0;
-    int startIdx = std::max(0, total - visible - aiChatScroll);
-    float ly = y;
-    for (int i = startIdx; i < std::min(total, startIdx + visible); ++i) {
-        if (!lines[(size_t)i].text.empty())
-            emitText(lines[(size_t)i].text, x + (lines[(size_t)i].user ? 10.0f * density : 2.0f * density),
-                     ly, pxSize, lines[(size_t)i].col, maxW);
-        ly += lineH;
-    }
-    if (total > visible) {
-        addBtn({x + w - 40.0f * density, y, 18.0f * density, 16.0f * density}, "^",
-               Col::btn(), Col::text(), 7.5f * density, [this, visible]() {
-                   aiChatScroll += visible;
-               });
-        addBtn({x + w - 20.0f * density, y, 18.0f * density, 16.0f * density}, "v",
-               Col::btn(), Col::text(), 7.5f * density, [this, visible]() {
-                   aiChatScroll = std::max(0, aiChatScroll - visible);
-               });
-    }
-}
-
-// The actual wrap. Called from renderAiChat only when the cache key changes.
-void StudioApp::buildAiLines(float maxW, float pxSize) {
-    for (const auto &m : aiChatLog) {
-        std::string body = (m.user ? "> " : "") + m.text;
-        uint32_t col = m.user ? Col::accent() : Col::text();
-        std::string cur;
-        for (size_t i = 0; i < body.size(); ++i) {
-            char ch = body[i];
-            bool brk = (ch == '\n');
-            if (!brk && font.measureWidth(cur + ch, pxSize) > maxW) brk = true;
-            if (brk) {
-                aiLines.push_back({cur, col, m.user});
-                cur.clear();
-                if (ch == '\n') continue;
-            }
-            cur.push_back(ch);
-        }
-        if (!cur.empty()) aiLines.push_back({cur, col, m.user});
-        aiLines.push_back({"", Col::muted(), false});
-    }
-    if (aiBusy) aiLines.push_back({"... thinking", Col::accent(), false});
-}
-
-void StudioApp::aiSend() {
-    if (aiBusy) return;
-    if (currentProjectDir.empty()) {
-        aiStatus = "Open a project first";
-        return;
-    }
-    if (aiChatProject != currentProjectName) aiLoadChat();
-    if (aiKey.empty()) {
-        aiStatus = "Enter your OpenRouter API key first";
-        if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
-        promptTitle = "OpenRouter API Key (sk-or-...)";
-        promptValue.clear();
-        promptExtra = "AI";
-        promptTargetKey = "AiKey";
-        modal = ModalKind::TEXT_PROMPT;
-        return;
-    }
-    std::string text = aiPrompt;
-    while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) text.pop_back();
-    while (!text.empty() && (text.front() == '\n' || text.front() == ' ')) text.erase(text.begin());
-    if (text.empty()) {
-        aiStatus = "Type a message";
-        return;
-    }
-    if (runningLua) stopSim();
-    if (currentIs3D) scene.saveToFile(currentProjectDir + "/scene.json");
-    saveActiveScript();
-    // Snapshot the project files and the scene as they are now, so "Undo AI" can put the whole
-    // turn back - not just the scripts. This is also what brings a project back after a crash.
-    aiBackupFile("scene.json");
-    aiTurnMayDelete = aiTextAsksToDelete(text);
-    aiCreatedThisTurn.clear();
-    aiSkippedDeletes = 0;
-    aiSceneNodesBefore = countNodesStatic(scene.root);
-    aiPrompt.clear();
-    aiPromptFocused = false;
-    if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
-    aiPushMsg(true, text);
-    aiBusy = true;
-    aiRetryUsed = false;
-    aiLastScriptError.clear();
-    aiAppliedActions = 0;
-    aiStatus = "Thinking...";
-    aiRequest("");
-}
-
-void StudioApp::aiRepairStep(const std::string &reason) {
-    aiBusy = true;
-    aiStatus = "Fixing the answer...";
-    std::string extra = "IMPORTANT: your previous answer was rejected: " + reason +
-                       "\nReturn the SAME intent as ONE valid JSON object and nothing else.\n"
-                       "YOUR PREVIOUS ANSWER WAS:\n" + aiLastRaw;
-    aiRequest(extra);
-}
-
-// One request, one answer: the panel says "Thinking..." until it arrives. Streaming used to push
-// the partial text into this function several times a second, which re-copied the whole answer
-// every time and made the chat flicker.
-void StudioApp::onAiResult(bool ok, const std::string &content) {
-    if (!ok) {
-        aiBusy = false;
-        aiStatus = "Error: " + content;
-        appendOutput("AI error: " + content, Col::red());
-        aiPushMsg(false, "! " + content);
-        return;
-    }
-    aiLastRaw = content;
-    aiLastScriptError.clear();
-    bool applied = aiApplyResponse(content);
-    if ((!applied || !aiLastScriptError.empty()) && !aiRetryUsed) {
-        aiRetryUsed = true;
-        std::string reason = !aiLastScriptError.empty()
-            ? ("a script was rejected by the engine parser: " + aiLastScriptError +
-               ". Use indentation blocks and 'func name(args):', no braces, no semicolons")
-            : "the answer could not be parsed as the JSON object described in the brief";
-        aiRepairStep(reason);
-        return;
-    }
-    aiBusy = false;
-    if (!applied) {
-        aiStatus = "Model answer was not valid JSON";
-        appendOutput("AI: " + content, Col::text());
-        aiPushMsg(false, content);
-    }
-}
-
-void StudioApp::onAiModels(const std::string &list) {
-    aiModels.clear();
-    std::istringstream ss(list);
-    std::string line;
-    while (std::getline(ss, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
-        aiModels.push_back(line);
-    }
-    aiStatus = aiModels.empty() ? "Model list is empty"
-                                : (std::to_string(aiModels.size()) + " free models from OpenRouter");
-}
-
-// ---------------------------------------------------------------------------
-// In-game HUD: FPS + console. Works in Play mode and in exported games, so a crash-free
-// game can also tell the player what its script printed or why it stopped.
-// ---------------------------------------------------------------------------
-void StudioApp::pushGameConsole(const std::string &text, bool error) {
-    if (text.empty()) return;
-    std::string cur;
-    for (char ch : text) {
-        if (ch == '\n') {
-            if (!cur.empty()) {
-                gameConsole.push_back({gameTime, cur, error});
-                cur.clear();
-            }
-        } else if (ch != '\r') {
-            cur.push_back(ch);
-        }
-    }
-    if (!cur.empty()) gameConsole.push_back({gameTime, cur, error});
-    while (gameConsole.size() > 40) gameConsole.erase(gameConsole.begin());
-}
-
-void StudioApp::renderGameOverlay(const Rect &area) {
-    if (area.w < 40 || area.h < 40) return;
-    pushBatch(true, area);
-    float fs = 8.4f * density;
-    if (gfx.showFps) {
-        // Parts drawn + culled tells you whether a scene is heavy on the CPU side at all, and the
-        // frame time is what actually decides between 30 and 60 Hz.
-        char buf[64];
-        if (drawnMeshCount > 0 || culledMeshCount > 0) {
-            std::snprintf(buf, sizeof(buf), "FPS %d  %d parts%s", (int)std::lround(fpsValue),
-                          drawnMeshCount,
-                          culledMeshCount > 0 ? ("  " + std::to_string(culledMeshCount) + " culled").c_str() : "");
-        } else {
-            std::snprintf(buf, sizeof(buf), "FPS %d", (int)std::lround(fpsValue));
-        }
-        float w = font.measureWidth(buf, fs) + 12 * density;
-        Rect r{area.x + 6 * density, area.y + 6 * density, w, fs + 8 * density};
-        emitRect(r.x, r.y, r.w, r.h, StudioFont::rgba(12, 12, 12, 190));
-        emitRectOutline(r.x, r.y, r.w, r.h, 1.0f, StudioFont::rgba(60, 60, 60, 220));
-        emitText(buf, r.x + 6 * density, r.y + 4 * density, fs,
-                 fpsValue >= 50.0f ? Col::green() : (fpsValue >= 28.0f ? Col::accent() : Col::red()),
-                 r.w - 8 * density);
-    }
-    if (gfx.showConsole && !gameConsole.empty()) {
-        // Errors stay; prints fade after 8 seconds.
-        std::vector<const GameLogLine *> visible;
-        for (const auto &line : gameConsole) {
-            if (line.error || gameTime - line.time < 8.0f) visible.push_back(&line);
-        }
-        while (visible.size() > 6) visible.erase(visible.begin());
-        if (!visible.empty()) {
-            float lh = fs + 3 * density;
-            float boxH = (float)visible.size() * lh + 8 * density;
-            float boxW = area.w - 12 * density;
-            Rect r{area.x + 6 * density, area.y + area.h - boxH - 6 * density, boxW, boxH};
-            emitRect(r.x, r.y, r.w, r.h, StudioFont::rgba(10, 10, 10, 200));
-            emitRectOutline(r.x, r.y, r.w, r.h, 1.0f, StudioFont::rgba(60, 60, 60, 220));
-            float ly = r.y + 4 * density;
-            for (const auto *line : visible) {
-                emitText(line->text, r.x + 5 * density, ly, fs,
-                         line->error ? StudioFont::rgba(255, 96, 96, 255) : Col::text(),
-                         r.w - 10 * density);
-                ly += lh;
-            }
-        }
-    }
-}
-
 void StudioApp::buildModal() {
     pushBatch(false, {});
     emitRect(0, 0, width, height, StudioFont::rgba(0, 0, 0, 165));
@@ -4731,8 +2604,7 @@ void StudioApp::buildModal() {
         if (modal != ModalKind::TEXT_PROMPT) modal = ModalKind::NONE;
     });
 
-    bool wideModal = (modal == ModalKind::SKY || modal == ModalKind::COLOR || modal == ModalKind::EXPORT ||
-                      modal == ModalKind::AI || modal == ModalKind::AI_MODELS);
+    bool wideModal = (modal == ModalKind::SKY || modal == ModalKind::COLOR);
     float mw = std::min(width - 20 * density, wideModal ? 440.0f * density : 350.0f * density);
     float mh = std::min(height - 20 * density, wideModal ? 330.0f * density : 350.0f * density);
     if (modal == ModalKind::TEXT_PROMPT) mh = 132.0f * density;
@@ -4889,7 +2761,6 @@ void StudioApp::buildModal() {
                });
     } else if (modal == ModalKind::SKY) {
         closeBtn("Sky & Atmosphere");
-        if (!scene.findEnvironment() && !currentProjectDir.empty()) scene.ensureEnvironment();
         SceneNode *env = scene.findEnvironment();
         struct SkyDef { const char *name; uint32_t top, bot; float ct; };
         static const SkyDef presets[] = {
@@ -4961,66 +2832,6 @@ void StudioApp::buildModal() {
                });
         y += 28 * density;
 
-        // Row 2b: panorama sky image (equirectangular) instead of the flat gradient
-        {
-            SceneNode *env2 = scene.findEnvironment();
-            std::string skyTex = env2 ? env2->skyTexture : std::string();
-            float rot = env2 ? env2->skyTextureRotation : 0.0f;
-            std::string skyLbl = skyTex.empty() ? std::string("Gradient sky") : skyTex;
-            auto sl = skyLbl.find_last_of('/');
-            if (sl != std::string::npos) skyLbl = skyLbl.substr(sl + 1);
-            float bw = std::min(mw * 0.30f, 96.0f * density);
-            addBtn({box.x + pad, y, bw, 22 * density},
-                   skyTex.empty() ? "Sky Image" : "Change", Col::btn(), Col::text(), 8.0f * density, [this]() {
-                       if (auto *e = scene.findEnvironment(); e && callbacks.openTexturePicker) {
-                           callbacks.openTexturePicker(currentProjectName, e->id);
-                       }
-                   });
-            addBtn({box.x + pad + bw + 4 * density, y, 52 * density, 22 * density},
-                   "Clear", Col::btn(), Col::muted(), 7.8f * density, [this]() {
-                       if (auto *e = scene.findEnvironment()) {
-                           e->skyTexture.clear();
-                           e->skyTextureRotation = 0.0f;
-                           skyLoadedPath.clear();
-                           skyRgba.clear();
-                           skyW = skyH = 0;
-                           skyVersion++;
-                           skyVerts.clear();
-                           scene.saveToFile(currentProjectDir + "/scene.json");
-                           appendOutput("Sky texture cleared", Col::muted());
-                       }
-                   });
-            emitText(skyLbl, box.x + pad + bw + 60 * density, y + 5 * density, 7.6f * density,
-                     skyTex.empty() ? Col::muted() : Col::accent(),
-                     std::max(24.0f, mw - pad * 4 - bw - 62 * density));
-            y += 24 * density;
-            addBtn({box.x + pad, y, std::min(mw * 0.30f, 96.0f * density), 22 * density},
-                   "Rot: " + fmtNum(rot) + "\xC2\xB0", Col::btn(), Col::text(), 7.8f * density, [this]() {
-                       if (auto *e = scene.findEnvironment()) {
-                           e->skyTextureRotation = 0.0f;
-                           scene.saveToFile(currentProjectDir + "/scene.json");
-                       }
-                   });
-            addBtn({box.x + pad + std::min(mw * 0.30f, 96.0f * density) + 4 * density, y, 34 * density, 22 * density},
-                   "-15", Col::btn(), Col::text(), 7.8f * density, [this]() {
-                       if (auto *e = scene.findEnvironment()) {
-                           e->skyTextureRotation = std::fmod(e->skyTextureRotation + 345.0f, 360.0f);
-                           scene.saveToFile(currentProjectDir + "/scene.json");
-                       }
-                   });
-            addBtn({box.x + pad + std::min(mw * 0.30f, 96.0f * density) + 40 * density, y, 34 * density, 22 * density},
-                   "+15", Col::btn(), Col::text(), 7.8f * density, [this]() {
-                       if (auto *e = scene.findEnvironment()) {
-                           e->skyTextureRotation = std::fmod(e->skyTextureRotation + 15.0f, 360.0f);
-                           scene.saveToFile(currentProjectDir + "/scene.json");
-                       }
-                   });
-            emitText("Panorama 2:1 (equirect) - clouds, space, night sky", 
-                     box.x + pad + 80 * density, y + 5 * density, 7.2f * density, Col::muted(),
-                     std::max(20.0f, mw - pad * 2 - 82 * density));
-            y += 26 * density;
-        }
-
         // Row 3: Live HSV Color Wheel + Brightness bar + Gradient Preview & Hex input
         float areaH = (box.y + box.h - pad) - y;
         float barW = 20.0f * density;
@@ -5066,6 +2877,22 @@ void StudioApp::buildModal() {
                    applyWheelColor(true);
                    modal = ModalKind::NONE;
                });
+    } else if (modal == ModalKind::MATERIAL) {
+        closeBtn("Material");
+        const char *mats[] = {"Plastic", "SmoothPlastic", "Slate", "Metal", "Wood", "Neon", "Glass", "Brick"};
+        float cw = (mw - pad * 3) * 0.5f;
+        for (int i = 0; i < 8; ++i) {
+            float x = box.x + pad + (i % 2) * (cw + pad);
+            float ry = y + (i / 2) * 28 * density;
+            std::string mname = mats[i];
+            addBtn({x, ry, cw, 24 * density}, mname, Col::btn(), Col::text(), fs, [this, mname]() {
+                if (auto *n = selectedNode()) {
+                    n->material = mname;
+                    scene.saveToFile(currentProjectDir + "/scene.json");
+                }
+                modal = ModalKind::NONE;
+            });
+        }
     } else if (modal == ModalKind::SHAPE) {
         closeBtn("Mesh Shape & Geometry");
         const char *sh[] = {"Box", "Wedge", "Sphere", "Cylinder", "Plane"};
@@ -5172,466 +2999,6 @@ void StudioApp::buildModal() {
                    }
                    circleSegments = next;
                });
-        y += 28 * density;
-        addBtn({box.x + pad, y, mw - pad * 2, 24 * density},
-               "Graphics / Shaders...", Col::btnAct(), Col::text(), fs, [this]() {
-                   modal = ModalKind::GRAPHICS;
-               });
-        y += 30 * density;
-        addBtn({box.x + pad, y, mw - pad * 2, 24 * density},
-               std::string("Script lang: ") + StudioLang::name(scriptLang), Col::btnAct(), Col::text(), fs,
-               [this]() {
-                   scriptLang = scriptLang == StudioLang::LUA ? StudioLang::OBSIDRONIUM : StudioLang::LUA;
-                   saveProjectSettings();
-                   appendOutput(std::string("Script language: ") + StudioLang::name(scriptLang) + " - " +
-                                    StudioLang::describe(scriptLang),
-                                Col::muted());
-               });
-        y += 22 * density;
-        emitText(std::string(StudioLang::name(scriptLang)) + " - " + StudioLang::describe(scriptLang),
-                 box.x + pad, y, 7.2f * density, Col::muted(), mw - pad * 2);
-    } else if (modal == ModalKind::GRAPHICS) {
-        closeBtn("Graphics / Shaders");
-        float half = (mw - pad * 3) * 0.5f;
-        auto rowBtn = [&](const std::string &label, const std::string &val, int col,
-                          std::function<void()> cb) {
-            float x = box.x + pad + (col == 0 ? 0.0f : half + pad);
-            addBtn({x, y, half, 24 * density}, label + ": " + val, Col::btn(), Col::text(),
-                   7.8f * density, std::move(cb));
-        };
-        auto touchCustom = [this]() { gfx.preset = 3; };
-        static const char *presetNames[] = {"Performance", "Balanced", "Quality", "Custom"};
-        addBtn({box.x + pad, y, mw - pad * 2, 24 * density},
-               std::string("Preset: ") + presetNames[std::clamp(gfx.preset, 0, 3)],
-               Col::btnAct(), Col::text(), 8.4f * density, [this]() {
-                   applyGraphicsPreset((gfx.preset + 1) % 3);
-               });
-        y += 28 * density;
-
-        static const char *shadowNames[] = {"Off", "Fast", "Soft 3x3"};
-        rowBtn("Shadows", shadowNames[std::clamp(gfx.shadowMode, 0, 2)], 0, [this, touchCustom]() {
-            gfx.shadowMode = (gfx.shadowMode + 1) % 3;
-            touchCustom();
-            saveGraphics();
-        });
-        {
-            char buf[16];
-            std::snprintf(buf, sizeof(buf), "%d%%", (int)std::lround(gfx.shadowStrength * 100.0f));
-            rowBtn("Shadow", buf, 1, [this, touchCustom, buf]() {
-                gfx.shadowStrength = gfx.shadowStrength > 0.95f ? 0.4f
-                                   : (gfx.shadowStrength > 0.65f ? 1.0f : 0.7f);
-                touchCustom();
-                saveGraphics();
-            });
-        }
-        y += 28 * density;
-
-        static const char *detailNames[] = {"Low", "Normal", "High"};
-        rowBtn("Mesh", detailNames[std::clamp(gfx.meshDetail, 0, 2)], 0, [this, touchCustom]() {
-            gfx.meshDetail = (gfx.meshDetail + 1) % 3;
-            touchCustom();
-            saveGraphics();
-        });
-        rowBtn("Sky", detailNames[std::clamp(gfx.skyDetail, 0, 2)], 1, [this, touchCustom]() {
-            gfx.skyDetail = (gfx.skyDetail + 1) % 3;
-            touchCustom();
-            saveGraphics();
-        });
-        y += 28 * density;
-
-        {
-            std::string dist = gfx.cullDistance <= 0.0f ? "Off"
-                             : (std::to_string((int)std::lround(gfx.cullDistance)) + " u");
-            rowBtn("In-game dist", dist, 0, [this, touchCustom]() {
-                static const float opts[] = {0.0f, 30.0f, 45.0f, 60.0f, 90.0f};
-                int idx = 1;
-                for (int i = 0; i < 5; ++i) {
-                    if (std::fabs(opts[i] - gfx.cullDistance) < 0.5f) { idx = (i + 1) % 5; break; }
-                }
-                gfx.cullDistance = opts[idx];
-                touchCustom();
-                saveGraphics();
-            });
-        }
-        rowBtn("Grid", showGrid ? "On" : "Off", 1, [this, touchCustom]() {
-            showGrid = !showGrid;
-            gfx.gridInGame = showGrid;
-            touchCustom();
-            saveGraphics();
-        });
-        y += 28 * density;
-
-        y += 28 * density;
-        rowBtn("FPS badge", gfx.showFps ? "On" : "Off", 0, [this]() {
-            gfx.showFps = !gfx.showFps;
-            saveGraphics();
-        });
-        rowBtn("Console", gfx.showConsole ? "On" : "Off", 1, [this]() {
-            gfx.showConsole = !gfx.showConsole;
-            saveGraphics();
-        });
-        y += 28 * density;
-
-        emitText("FPS and console are drawn inside Play mode and in exported games. "
-                 "Errors stay on screen, prints fade after 8 s.",
-                 box.x + pad, y, 7.2f * density, Col::muted(), mw - pad * 2);
-        y += 26 * density;
-        addBtn({box.x + pad, y, half, 24 * density}, "Reset", Col::btn(), Col::muted(),
-               8.2f * density, [this]() {
-                   applyGraphicsPreset(1);
-                   appendOutput("Graphics reset to Balanced", Col::muted());
-               });
-        addBtn({box.x + pad + half + pad, y, half, 24 * density}, "Done", Col::btn(), Col::text(),
-               8.4f * density, [this]() { modal = ModalKind::NONE; });
-    } else if (modal == ModalKind::SCRIPTS) {
-        closeBtn("Open Script");
-        auto files = listScriptFiles();
-        if (files.empty()) {
-            emitText("No script files in this project yet.", box.x + pad, y, 8.0f * density,
-                     Col::muted(), mw - pad * 2);
-        }
-        int perPage = std::max(3, (int)((box.h - 70 * density) / (23 * density)));
-        int total = (int)files.size();
-        int start = std::clamp((int)scriptPickScroll, 0, std::max(0, total - 1));
-        if (start + perPage > total) start = std::max(0, total - perPage);
-        float pageW = (mw - pad * 3) * 0.5f;
-        addBtn({box.x + pad, y, pageW, 20 * density}, "^ newer", Col::btn(), Col::text(),
-               7.6f * density, [this, perPage]() {
-                   scriptPickScroll = std::max(0.0f, scriptPickScroll - (float)perPage);
-               });
-        addBtn({box.x + pad + pageW + pad, y, pageW, 20 * density}, "v older", Col::btn(),
-               Col::text(), 7.6f * density, [this, perPage, total]() {
-                   scriptPickScroll = std::min((float)std::max(0, total - 1),
-                                               scriptPickScroll + (float)perPage);
-               });
-        y += 24 * density;
-        for (int i = start; i < std::min(total, start + perPage); ++i) {
-            std::string rel = files[(size_t)i];
-            bool act = (rel == activeScript);
-            addBtn({box.x + pad, y, mw - pad * 2, 21 * density}, rel,
-                   act ? Col::btnAct() : Col::btn(), Col::text(), 7.6f * density,
-                   [this, rel]() {
-                       openScript(rel);
-                       modal = ModalKind::NONE;
-                   });
-            y += 23 * density;
-        }
-        addBtn({box.x + pad, box.y + box.h - 28 * density, mw - pad * 2, 22 * density},
-               "New script", Col::btn(), Col::accent(), 7.8f * density, [this]() {
-                   if (auto *sss = scene.findService("Scripts")) {
-                       auto *sn = scene.createNode(sss, "Script",
-                                                   "Script" + std::to_string(scene.nextId));
-                       if (sn) {
-                           sn->scriptPath = "scripts/" + sn->name + ".obs";
-                           openScript(sn->scriptPath);
-                           scene.saveToFile(currentProjectDir + "/scene.json");
-                       }
-                   } else {
-                       openScript("scripts/script_" + std::to_string(openScripts.size() + 1) + ".obs");
-                   }
-                   modal = ModalKind::NONE;
-               });
-    } else if (modal == ModalKind::AI || modal == ModalKind::AI_MODELS) {
-        if (modal == ModalKind::AI) {
-            closeBtn("AI Chat");
-            if (aiChatProject != currentProjectName) aiLoadChat();
-            float chipW = std::min(150.0f * density, mw * 0.42f);
-            std::string shortModel = aiModel;
-            if (shortModel.size() > 24) shortModel = shortModel.substr(0, 23) + "..";
-            addBtn({box.x + pad, y, chipW, 20 * density}, shortModel, Col::btn(),
-                   Col::accent(), 7.2f * density, [this]() {
-                       aiModelsScrollY = 0;
-                       modal = ModalKind::AI_MODELS;
-                   });
-            float restW = mw - pad * 3 - chipW;
-            float half = restW * 0.5f;
-            addBtn({box.x + pad + chipW + pad, y, half, 20 * density},
-                   aiKey.empty() ? "Key: not set" : "Key: set",
-                   aiKey.empty() ? Col::red() : Col::btn(),
-                   aiKey.empty() ? Col::text() : Col::muted(), 7.2f * density, [this]() {
-                       promptTitle = "OpenRouter API Key (sk-or-...)";
-                       promptValue = aiKey;
-                       promptExtra = "AI";
-                       promptTargetKey = "AiKey";
-                       modal = ModalKind::TEXT_PROMPT;
-                   });
-            addBtn({box.x + pad + chipW + pad + half + pad, y, half, 20 * density}, "New chat",
-                   Col::btn(), Col::muted(), 7.2f * density, [this]() { aiClearChat(); });
-            y += 23 * density;
-
-            Rect rEffort{box.x + pad, y, mw - pad * 2, 66.0f * density};
-            drawEffortCard(rEffort, 8.0f * density);
-            y += rEffort.h + 6.0f * density;
-
-            float inputH = 30.0f * density;
-            float buttonsH = 27.0f * density;
-            float chatH = std::max(60.0f * density,
-                                   box.y + box.h - y - inputH - buttonsH - 30 * density);
-            Rect rChat{box.x + pad, y, mw - pad * 2, chatH};
-            emitRect(rChat.x, rChat.y, rChat.w, rChat.h, Col::bg());
-            emitRectOutline(rChat.x, rChat.y, rChat.w, rChat.h, 1.0f, Col::border());
-            if (aiChatLog.empty()) {
-                emitText("Ask for anything: parts, scripts, animations, lighting, fixes.",
-                         rChat.x + 4 * density, rChat.y + 4 * density, 7.6f * density,
-                         Col::muted(), rChat.w - 8 * density);
-            }
-            renderAiChat(rChat.x, rChat.y + 3 * density, rChat.w, rChat.h - 6 * density,
-                         7.6f * density);
-            y += chatH + 4 * density;
-
-            // Input row: tap to type, keyboard is the system one.
-            Rect rInput{box.x + pad, y, mw - pad * 2 - 58 * density, inputH};
-            emitRect(rInput.x, rInput.y, rInput.w, rInput.h, Col::panel());
-            emitRectOutline(rInput.x, rInput.y, rInput.w, rInput.h, 1.0f,
-                            aiPromptFocused ? Col::accent() : Col::border());
-            {
-                float ifs = 7.8f * density;
-                std::string body = aiPrompt.empty() && !aiPromptFocused ? "Message..." : aiPrompt;
-                std::string cur;
-                std::string shown;
-                auto visibleLen = [&](const std::string &src) {
-                    std::string acc;
-                    for (char ch : src) {
-                        if (font.measureWidth(acc + ch, ifs) > rInput.w - 10 * density) break;
-                        acc.push_back(ch);
-                    }
-                    return acc;
-                };
-                (void)cur;
-                shown = visibleLen(body);
-                // keep the tail visible while typing a long line
-                if (shown.size() < body.size()) {
-                    std::string tail;
-                    for (size_t i = body.size(); i > 0; --i) {
-                        std::string cand = body.substr(i - 1);
-                        if (font.measureWidth(cand, ifs) > rInput.w - 10 * density) break;
-                        tail = cand;
-                    }
-                    shown = tail;
-                }
-                emitText(shown, rInput.x + 5 * density, rInput.y + 5 * density, ifs,
-                         aiPrompt.empty() ? Col::muted() : Col::text(), rInput.w - 10 * density);
-            }
-            addHitBox(rInput, [this]() {
-                aiPromptFocused = true;
-                if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(true);
-            });
-            addBtn({rInput.x + rInput.w + 6 * density, y, 52 * density, inputH},
-                   aiBusy ? "..." : "Send", aiBusy ? Col::btn() : Col::btnAct(), Col::text(),
-                   8.6f * density, [this]() { aiSend(); });
-            y += inputH + 3 * density;
-
-            float fw = (mw - pad * 3) * 0.5f;
-            emitText(aiStatus, box.x + pad, y + 3 * density, 7.2f * density,
-                     aiBusy ? Col::accent() : Col::muted(), fw);
-            addBtn({box.x + pad + fw + pad, y, fw * 0.55f, 22 * density}, "Undo AI", Col::btn(),
-                   Col::accent(), 7.4f * density, [this]() {
-                       int n = restoreAiBackups(true);
-                       aiStatus = n > 0 ? ("Rolled back " + std::to_string(n) + " file(s)")
-                                        : "Nothing to roll back";
-                   });
-            addBtn({box.x + pad + fw + pad + fw * 0.55f + pad, y,
-                    std::max(40.0f, fw * 0.45f - pad), 22 * density}, "Close", Col::btn(),
-                   Col::muted(), 7.4f * density, [this]() {
-                       aiPromptFocused = false;
-                       if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
-                       modal = ModalKind::NONE;
-                   });
-        } else {
-            closeBtn("Model");
-            // Verified against openrouter.ai/api/v1/models on 2026-12-24. Only ids that are
-            // listed right now: an id that disappeared from the catalogue answers 404, which is
-            // what made "half of the models are missing". Order = fast first, heavy last.
-            static const char *kCurated[] = {
-                "recursive/flint-v1.1:free",
-                "nvidia/nemotron-3.5-lightning:free",
-                "particle-ai/particle-1:free",
-                "google/gemma-4-31b-it:free",
-                "google/gemma-4-26b-a4b-it:free",
-                "liquid/lfm-3-1.7b:free",
-                "z-ai/glm-5.3:free",
-                "prime-intellect/intellect-4:free",
-                "nvidia/nemotron-3-ultra-550b-a55b:free",
-                "nvidia/nemotron-3.5-super-vl:free",
-            };
-            std::vector<std::string> shown;
-            for (const char *m : kCurated) shown.push_back(m);
-            for (const auto &m : aiModels) {
-                if (std::find(shown.begin(), shown.end(), m) == shown.end()) shown.push_back(m);
-            }
-            int perPage = std::max(3, (int)((box.h - 96 * density) / (23 * density)));
-            int total = (int)shown.size();
-            int start = std::clamp((int)aiModelsScrollY, 0, std::max(0, total - 1));
-            if (start + perPage > total) start = std::max(0, total - perPage);
-            addBtn({box.x + pad, y, 30 * density, 20 * density}, "^", Col::btn(), Col::text(),
-                   8.5f * density, [this, perPage]() {
-                       aiModelsScrollY = std::max(0.0f, aiModelsScrollY - (float)perPage);
-                   });
-            addBtn({box.x + pad + 34 * density, y, 30 * density, 20 * density}, "v", Col::btn(),
-                   Col::text(), 8.5f * density, [this, perPage, total]() {
-                       aiModelsScrollY = std::min((float)std::max(0, total - 1),
-                                                  aiModelsScrollY + (float)perPage);
-                   });
-            emitText(std::to_string(start + 1) + "-" +
-                         std::to_string(std::min(total, start + perPage)) + " of " +
-                         std::to_string(total) + "  (free only; 404? pick another)",
-                     box.x + pad + 72 * density, y + 5 * density, 7.2f * density, Col::muted(),
-                     mw - pad * 2 - 76 * density);
-            y += 24 * density;
-            for (int i = start; i < std::min(total, start + perPage); ++i) {
-                std::string mid = shown[(size_t)i];
-                bool cur = (mid == aiModel);
-                addBtn({box.x + pad, y, mw - pad * 2, 21 * density}, mid,
-                       cur ? Col::btnAct() : Col::btn(), Col::text(), 7.2f * density,
-                       [this, mid]() {
-                           aiModel = mid;
-                           modal = ModalKind::AI;
-                       });
-                y += 23 * density;
-            }
-            float bw = (mw - pad * 3) * 0.5f;
-            float by = box.y + box.h - 28 * density;
-            addBtn({box.x + pad, by, bw, 22 * density}, "Other id...", Col::btn(), Col::accent(),
-                   7.8f * density, [this]() {
-                       promptTitle = "OpenRouter model id";
-                       promptValue = aiModel;
-                       promptExtra = "AI";
-                       promptTargetKey = "AiModelCustom";
-                       modal = ModalKind::TEXT_PROMPT;
-                   });
-            addBtn({box.x + pad + bw + pad, by, bw, 22 * density}, "Fetch free", Col::btn(),
-                   Col::muted(), 7.8f * density, [this]() {
-                       if (callbacks.aiListModels && !aiKey.empty()) {
-                           aiStatus = "Loading catalogue...";
-                           callbacks.aiListModels(aiKey);
-                       } else {
-                           aiStatus = "Set the API key first";
-                       }
-                   });
-        }
-    } else if (modal == ModalKind::EXPORT) {
-        closeBtn("Export APK - Player Build");
-        auto slugify = [](const std::string &in) {
-            std::string out;
-            for (char ch : in) {
-                char c = (char)std::tolower((unsigned char)ch);
-                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out.push_back(c);
-                else if (!out.empty() && out.back() != '_') out.push_back('_');
-            }
-            while (!out.empty() && out.back() == '_') out.pop_back();
-            if (out.empty()) out = "game";
-            if (out[0] >= '0' && out[0] <= '9') out = "g_" + out;
-            return out;
-        };
-        if (exportSettings.appName.empty()) {
-            exportSettings.appName = currentProjectName.empty() ? "MyGame" : currentProjectName;
-        }
-        if (exportSettings.pkgId.empty()) {
-            exportSettings.pkgId = "com.obsidiancore.game." + slugify(exportSettings.appName);
-        }
-        exportSettingsInit = true;
-
-        auto row = [&](const std::string &label, const std::string &value,
-                       const std::string &hint, std::function<void()> cb) {
-            float lw = std::min(104.0f * density, mw * 0.30f);
-            emitText(label, box.x + pad, y + 6 * density, 8.2f * density, Col::muted(), lw);
-            Rect rv{box.x + pad + lw, y, mw - pad * 2 - lw, 24 * density};
-            addBtn(rv, value, Col::btnAct(), Col::text(), 8.2f * density, std::move(cb));
-            if (!hint.empty()) {
-                emitText(hint, box.x + pad + lw + 4 * density, y + 25 * density, 6.9f * density,
-                         Col::muted(), mw - pad * 2 - lw);
-                y += 11 * density;
-            }
-            y += 27 * density;
-        };
-
-        row("Application", exportSettings.appName, "", [this]() {
-            promptTitle = "Application Name";
-            promptValue = exportSettings.appName;
-            promptExtra = "EXPORT";
-            promptTargetKey = "ExpAppName";
-            modal = ModalKind::TEXT_PROMPT;
-        });
-        row("Package id", exportSettings.pkgId, "com.yourstudio.yourgame", [this]() {
-            promptTitle = "Package Id";
-            promptValue = exportSettings.pkgId;
-            promptExtra = "EXPORT";
-            promptTargetKey = "ExpPkgId";
-            modal = ModalKind::TEXT_PROMPT;
-        });
-        row("Version name", exportSettings.versionName, "", [this]() {
-            promptTitle = "Version Name (e.g. 1.0.0)";
-            promptValue = exportSettings.versionName;
-            promptExtra = "EXPORT";
-            promptTargetKey = "ExpVerName";
-            modal = ModalKind::TEXT_PROMPT;
-        });
-        row("Version code", std::to_string(exportSettings.versionCode), "", [this]() {
-            promptTitle = "Version Code (integer)";
-            promptValue = std::to_string(exportSettings.versionCode);
-            promptExtra = "EXPORT";
-            promptTargetKey = "ExpVerCode";
-            modal = ModalKind::TEXT_PROMPT;
-        });
-
-        std::string iconLbl = "Default studio icon";
-        if (!exportSettings.iconPath.empty()) {
-            iconLbl = exportSettings.iconPath;
-            auto sl = iconLbl.find_last_of('/');
-            if (sl != std::string::npos) iconLbl = iconLbl.substr(sl + 1);
-        }
-        row("App icon", iconLbl, "PNG/JPG, square is best", [this]() {
-            if (callbacks.pickAppIcon) callbacks.pickAppIcon();
-        });
-        if (!exportSettings.iconPath.empty()) {
-            addBtn({box.x + box.w - pad - 54 * density, y - 38 * density, 50 * density, 24 * density},
-                   "Reset", Col::btn(), Col::muted(), 7.6f * density, [this]() {
-                       exportSettings.iconPath.clear();
-                   });
-        }
-
-        row("Signing key", exportSettings.keyAlias.empty() ? "Studio release key" : exportSettings.keyAlias,
-            "empty alias = studio key, type a name to create a new one", [this]() {
-                promptTitle = "Signing Key Alias (empty = studio key)";
-                promptValue = exportSettings.keyAlias;
-                promptExtra = "EXPORT";
-                promptTargetKey = "ExpKeyAlias";
-                modal = ModalKind::TEXT_PROMPT;
-            });
-        if (!exportSettings.keyAlias.empty()) {
-            row("Key password", std::string(std::max<size_t>(8, exportSettings.keyPassword.size()), '*'), "",
-                [this]() {
-                    promptTitle = "Key Password";
-                    promptValue = exportSettings.keyPassword;
-                    promptExtra = "EXPORT";
-                    promptTargetKey = "ExpKeyPass";
-                    modal = ModalKind::TEXT_PROMPT;
-                });
-        }
-
-        float btnY = box.y + box.h - 32 * density;
-        // The exported APK embeds the Obsidronium runtime, so the MIT licence asks for this notice
-        // to travel with the game. It is printed here instead of hidden in the docs.
-        emitText("Uses Obsidronium (Obsidian Core) - MIT License", box.x + pad,
-                 btnY - 12 * density, 6.8f * density, Col::muted(), mw - pad * 2);
-        float bw2 = (mw - pad * 3) * 0.62f;
-        addBtn({box.x + pad, btnY, bw2, 26 * density}, "Build APK", Col::btnAct(), Col::text(), 9.0f * density,
-               [this]() {
-                   std::string appName = exportSettings.appName.empty() ? currentProjectName : exportSettings.appName;
-                   std::string pkg = exportSettings.pkgId;
-                   if (pkg.empty()) pkg = "com.obsidiancore.game.game";
-                   modal = ModalKind::NONE;
-                   appendOutput("Building " + appName + " (" + pkg + " " + exportSettings.versionName + " +" +
-                                    std::to_string(exportSettings.versionCode) + ")...", Col::muted());
-                   if (callbacks.buildApk) {
-                       callbacks.buildApk(currentProjectName, appName, currentIs3D, pkg,
-                                          exportSettings.versionName, exportSettings.versionCode,
-                                          exportSettings.iconPath, exportSettings.keyAlias,
-                                          exportSettings.keyPassword);
-                   }
-               });
-        addBtn({box.x + pad + bw2 + pad, btnY, mw - pad * 2 - bw2 - pad, 26 * density}, "Cancel",
-               Col::btn(), Col::muted(), 8.6f * density, [this]() { modal = ModalKind::NONE; });
     } else if (modal == ModalKind::TEXT_PROMPT) {
         closeBtn(promptTitle);
         Rect rIn{box.x + pad, y, mw - pad * 2, 25 * density};
@@ -5661,7 +3028,6 @@ void StudioApp::buildModal() {
                 if (currentProjectName == promptExtra) {
                     currentProjectName = promptValue;
                     currentProjectDir = projectsRoot + "/" + promptValue;
-                    loadProjectSettings();
                 }
                 modal = ModalKind::NONE;
             } else if (promptTargetKey == "ClockTime") {
@@ -5682,30 +3048,17 @@ void StudioApp::buildModal() {
                 std::string dirPath = currentProjectDir + "/animations";
                 mkdir(dirPath.c_str(), 0755);
                 activeAnimFile = "animations/" + clean + ".anim.json";
-                activeAnim = AnimDoc{};
+                activeAnim = AnimClip{};
                 activeAnim.name = clean;
                 activeAnim.loop = true;
-                activeAnim.length = 2.0f;
-                animTrackIdx = 0;
-                SceneNode *owner = animOwner();
-                // A new clip starts with a track for whichever part is selected; containers
-                // (folders / models) may own the clip but never become tracks themselves.
-                if (SceneNode *sel = selectedNode(); sel && sel->canAnimate()) {
-                    AnimTrack &tr = activeAnim.ensureTrack(*sel);
-                    tr.upsert(AnimTrack::capture(*sel, 0.0f));
-                    activeAnim.sortTracksByName();
-                    animTrackIdx = std::max(0, activeAnim.trackIndex(sel->id));
-                } else if (owner && owner->canAnimate()) {
-                    AnimTrack &tr = activeAnim.ensureTrack(*owner);
-                    tr.upsert(AnimTrack::capture(*owner, 0.0f));
-                    animTrackIdx = 0;
-                } else {
-                    appendOutput("Folders and models cannot be animated - pick a part inside.", Col::muted());
+                if (auto *n = animTargetNodeId.empty() ? selectedNode() : scene.findById(animTargetNodeId); n && n->is3DNode()) {
+                    activeAnim.frames.push_back({0.0f, n->posX, n->posY, n->posZ, n->rotX, n->rotY, n->rotZ, n->sizeX, n->sizeY, n->sizeZ});
+                    n->animPath = activeAnimFile;
+                    n->animAutoPlay = true;
+                    n->animLoop = true;
+                    scene.saveToFile(currentProjectDir + "/scene.json");
                 }
-                animSaveActive();
-                animApplyActive(0.0f);
-                animTime = 0.0f;
-                animPlaying = false;
+                activeAnim.saveToFile(currentProjectDir + "/" + activeAnimFile);
                 showAnimator = true;
                 modal = ModalKind::NONE;
             } else if (promptTargetKey == "NewGltfClip") {
@@ -5722,6 +3075,13 @@ void StudioApp::buildModal() {
                 }
                 showAnimator = true;
                 modal = ModalKind::NONE;
+            } else if (promptTargetKey == "BuildApkAppName") {
+                std::string appName = promptValue.empty() ? currentProjectName : promptValue;
+                modal = ModalKind::NONE;
+                appendOutput("Compiling & building APK for '" + appName + "'...", Col::muted());
+                if (callbacks.buildApk) {
+                    callbacks.buildApk(currentProjectName, appName, currentIs3D);
+                }
             } else if (promptTargetKey == "HexColor") {
                 uint32_t parsed = 0;
                 if (parseHexColor(promptValue, parsed)) {
@@ -5736,86 +3096,7 @@ void StudioApp::buildModal() {
                 } else {
                     modal = (promptExtra == "SKY") ? ModalKind::SKY : ModalKind::COLOR;
                 }
-            } else if (promptTargetKey == "AnimFps") {
-                activeAnim.fps = std::clamp(std::atoi(promptValue.c_str()), 1, 240);
-                animTime = activeAnim.snap(animTime);
-                animSaveActive();
-                modal = ModalKind::NONE;
-            } else if (promptTargetKey == "AnimLen") {
-                activeAnim.length = std::clamp((float)std::atof(promptValue.c_str()), 0.1f, 600.0f);
-                animSaveActive();
-                modal = ModalKind::NONE;
-            } else if (promptTargetKey == "AiKey") {
-                aiKey = promptValue;
-                aiKeyLoaded = true;
-                if (callbacks.saveAiKey) callbacks.saveAiKey(aiKey);
-                if (aiKey.empty()) {
-                    aiStatus = "Key cleared";
-                } else {
-                    aiStatus = "Key saved on device";
-                    if (callbacks.aiListModels) callbacks.aiListModels(aiKey);
-                }
-                modal = ModalKind::AI;
-            } else if (promptTargetKey == "AiModelCustom") {
-                if (!promptValue.empty()) {
-                    std::string id = promptValue;
-                    while (!id.empty() && (id.back() == ' ' || id.back() == '\n')) id.pop_back();
-                    aiModel = id;
-                    if (std::find(aiModels.begin(), aiModels.end(), id) == aiModels.end())
-                        aiModels.insert(aiModels.begin(), id);
-                }
-                modal = ModalKind::AI_MODELS;
-            } else if (promptTargetKey == "ExpAppName") {
-                if (!promptValue.empty()) {
-                    exportSettings.appName = promptValue;
-                    if (exportSettings.pkgId.empty() || exportSettings.pkgId.rfind("com.obsidiancore.game.", 0) == 0) {
-                        std::string out;
-                        for (char ch : promptValue) {
-                            char c = (char)std::tolower((unsigned char)ch);
-                            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out.push_back(c);
-                            else if (!out.empty() && out.back() != '_') out.push_back('_');
-                        }
-                        while (!out.empty() && out.back() == '_') out.pop_back();
-                        if (out.empty()) out = "game";
-                        if (out[0] >= '0' && out[0] <= '9') out = "g_" + out;
-                        exportSettings.pkgId = "com.obsidiancore.game." + out;
-                    }
-                }
-                modal = ModalKind::EXPORT;
-            } else if (promptTargetKey == "ExpPkgId") {
-                std::string clean;
-                for (char ch : promptValue) {
-                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                        (ch >= '0' && ch <= '9') || ch == '.' || ch == '_') {
-                        clean.push_back(ch);
-                    }
-                }
-                if (clean.size() > 4 && clean.find('.') != std::string::npos) exportSettings.pkgId = clean;
-                modal = ModalKind::EXPORT;
-            } else if (promptTargetKey == "ExpVerName") {
-                if (!promptValue.empty()) exportSettings.versionName = promptValue;
-                modal = ModalKind::EXPORT;
-            } else if (promptTargetKey == "ExpVerCode") {
-                int code = std::atoi(promptValue.c_str());
-                exportSettings.versionCode = std::clamp(code, 1, 2000000000);
-                modal = ModalKind::EXPORT;
-            } else if (promptTargetKey == "ExpKeyAlias") {
-                std::string clean;
-                for (char ch : promptValue) {
-                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
-                        clean.push_back(ch);
-                    }
-                }
-                if (clean != exportSettings.keyAlias) exportSettings.keyPassword.clear();
-                exportSettings.keyAlias = clean;
-                modal = ModalKind::EXPORT;
-            } else if (promptTargetKey == "ExpKeyPass") {
-                exportSettings.keyPassword = promptValue;
-                modal = ModalKind::EXPORT;
             } else if (auto *n = selectedNode()) {
-                bool keysPose = (promptTargetKey == "Position" || promptTargetKey == "Size" || promptTargetKey == "Rotation");
-                if (keysPose) animPrimeTrack(*n);
                 float a, b, c;
                 if (promptTargetKey == "Rename" && !promptValue.empty()) n->name = promptValue;
                 else if (promptTargetKey == "Position" && parseVec3(promptValue, a, b, c)) { n->posX = a; n->posY = b; n->posZ = c; }
@@ -5831,7 +3112,6 @@ void StudioApp::buildModal() {
                 else if (promptTargetKey == "Energy") n->energy = std::max(0.0f, (float)std::atof(promptValue.c_str()));
                 else if (promptTargetKey == "ClockTime") n->clockTime = std::clamp((float)std::atof(promptValue.c_str()), 0.0f, 24.0f);
                 else if (promptTargetKey == "Text") n->text = promptValue;
-                if (keysPose) animAutoKeyFor(*n);
                 scene.saveToFile(currentProjectDir + "/scene.json");
                 modal = ModalKind::NONE;
             } else {
@@ -5865,7 +3145,7 @@ std::string StudioApp::raycastPart(float sx, float sy) {
     float bestT = 1e9f;
     std::string bestId;
     for (const auto *p : nodes) {
-        if (p->locked || !p->visible || p->transparency >= 0.99f) continue;
+        if (p->locked) continue;
         float hx = p->sizeX * 0.5f, hy = p->sizeY * 0.5f, hz = p->sizeZ * 0.5f;
         float tmin = -1e9f, tmax = 1e9f;
         float ro[3] = {eye.x - p->posX, eye.y - p->posY, eye.z - p->posZ};
@@ -5895,7 +3175,6 @@ std::string StudioApp::raycastPart(float sx, float sy) {
 void StudioApp::applyGizmoDrag(float dx, float dy) {
     auto *n = selectedNode();
     if (!n || (!n->is3DNode() && !n->isGroup()) || dragAxis < 0) return;
-    animPrimeTrack(*n);
     float tipX = 0, tipY = 0, baseX = 0, baseY = 0;
     for (const auto &gt : gizmoTips) {
         if (gt.axis == dragAxis) { tipX = gt.sx; tipY = gt.sy; baseX = gt.bx; baseY = gt.by; break; }
@@ -5919,35 +3198,12 @@ void StudioApp::applyGizmoDrag(float dx, float dy) {
         else if (dragAxis == 1) n->rotY += deg;
         else n->rotZ += deg;
     }
-    // Scrub the playhead, drag the part, and the move becomes a keyframe right there.
-    animAutoKeyFor(*n);
 }
 
 void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const int *ids, const float *xs, const float *ys) {
     if (pointerCount <= 0) return;
     float x0 = xs[0], y0 = ys[0];
     int baseAct = action & 0xFF;
-
-    // Animation timeline scrubbing: press anywhere on the bar, drag to 1.14s, drag the
-    // part, and the key lands on that frame.
-    if (showAnimator && !showProjectsTab && modal == ModalKind::NONE && activeScript.empty() &&
-        rAnimTrack.w > 4.0f) {
-        int spi = (baseAct == 5 || baseAct == 6) ? std::max(0, std::min(pointerIndex, pointerCount - 1)) : 0;
-        auto scrubTo = [this](float px) {
-            float u = std::clamp((px - rAnimTrack.x) / std::max(1.0f, rAnimTrack.w), 0.0f, 1.0f);
-            animSetTime(u * animScrubMaxT);
-        };
-        if ((baseAct == 0 || baseAct == 5) && rAnimTrack.contains(xs[spi], ys[spi])) {
-            touchMode = 14;
-            scrubTo(xs[spi]);
-            return;
-        }
-        if (baseAct == 2 && touchMode == 14) { scrubTo(x0); return; }
-        if (baseAct == 1 && touchMode == 14) { scrubTo(xs[spi]); touchMode = 0; return; }
-        if (baseAct == 6 && touchMode == 14) { scrubTo(xs[spi]); return; }
-        if (baseAct == 3 && touchMode == 21) { aiEffortActive = false; touchMode = 0; return; }
-        if (baseAct == 3 && touchMode == 14) { touchMode = 0; return; }
-    }
 
     // Intercept top-right Close ('X') button (single-touch or multi-touch) before forwarding to game
     if (runningLua && !showProjectsTab && modal == ModalKind::NONE && activeScript.empty()) {
@@ -5980,38 +3236,17 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
         }
 
         if (g_obsidianProj) {
-            auto sentDown = [this](int id) {
-                return std::find(gamePointers.begin(), gamePointers.end(), id) != gamePointers.end();
-            };
-            auto mark = [this, &sentDown](int id) { if (!sentDown(id)) gamePointers.push_back(id); };
-            auto unmark = [this](int id) {
-                gamePointers.erase(std::remove(gamePointers.begin(), gamePointers.end(), id), gamePointers.end());
-            };
             if (baseAct == 2) {
                 for (int i = 0; i < pointerCount; ++i) {
                     if (ids[i] == closePointerId) continue;
                     if (rViewport.contains(xs[i], ys[i])) {
                         obsidian_project_touch(g_obsidianProj, ids[i], xs[i] - rViewport.x, ys[i] - rViewport.y, 1);
-                        mark(ids[i]);
                     }
                 }
-            } else if (baseAct == 3) {
-                // Cancel: release everything the game still believes is held down.
-                for (int id : gamePointers) {
-                    obsidian_project_touch(g_obsidianProj, id, -1.0f, -1.0f, 0);
-                }
-                gamePointers.clear();
             } else if (ids[pi] != closePointerId) {
-                bool isDown = (baseAct == 0 || baseAct == 5);
-                bool inside = rViewport.contains(xs[pi], ys[pi]);
-                // A finger that started inside the viewport and slides over the ribbon or
-                // the dock must still deliver its "up" - otherwise the Lua joystick keeps
-                // the stale touch and the player stops responding.
-                if (inside || sentDown(ids[pi])) {
-                    float gx = std::clamp(xs[pi] - rViewport.x, 0.0f, std::max(1.0f, rViewport.w));
-                    float gy = std::clamp(ys[pi] - rViewport.y, 0.0f, std::max(1.0f, rViewport.h));
-                    if (isDown) mark(ids[pi]); else unmark(ids[pi]);
-                    obsidian_project_touch(g_obsidianProj, ids[pi], gx, gy, isDown ? 1 : 0);
+                if (rViewport.contains(xs[pi], ys[pi])) {
+                    int down = (baseAct == 0 || baseAct == 5) ? 1 : 0;
+                    obsidian_project_touch(g_obsidianProj, ids[pi], xs[pi] - rViewport.x, ys[pi] - rViewport.y, down);
                 }
             }
         }
@@ -6043,17 +3278,6 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
         touchMode = 0;
         dragAxis = -1;
         lastPinch = -1;
-
-        if (modal == ModalKind::AI && rEffortTrack.w > 1.0f) {
-            Rect hit{rEffortTrack.x - 8.0f * density, rEffortTrack.y - 12.0f * density,
-                     rEffortTrack.w + 16.0f * density, rEffortTrack.h + 24.0f * density};
-            if (hit.contains(x0, y0)) {
-                touchMode = 21;
-                aiEffortActive = true;
-                setAiEffortFromX(x0);
-                return;
-            }
-        }
 
         if (modal == ModalKind::SKY || modal == ModalKind::COLOR) {
             float wcx = rWheel.x + rWheel.w * 0.5f;
@@ -6102,15 +3326,11 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
     }
 
     if (baseAct == 2) {
-        if (touchMode == 21) { setAiEffortFromX(x0); lastX = x0; lastY = y0; return; }
         if (touchMode == 12) { updateWheelHS(x0, y0, false); lastX = x0; lastY = y0; return; }
         if (touchMode == 13) { updateWheelVal(y0, false); lastX = x0; lastY = y0; return; }
         if (std::hypot(x0 - downX, y0 - downY) > 6.0f * density) moved = true;
         float dx = x0 - lastX, dy = y0 - lastY;
-        if (touchMode == 5) {
-            float ribbonMaxScroll = std::max(0.0f, ribbonContentW - rRibbon.w + 8.0f * density);
-            ribbonScrollX = std::clamp(ribbonScrollX - dx, 0.0f, ribbonMaxScroll);
-        }
+        if (touchMode == 5) ribbonScrollX = std::max(0.0f, ribbonScrollX - dx);
         else if (touchMode == 10) projectsScrollY = std::max(0.0f, projectsScrollY - dy);
         else if (touchMode == 6) explorerScrollY = std::max(0.0f, explorerScrollY - dy);
         else if (touchMode == 7) propsScrollY = std::max(0.0f, propsScrollY - dy);
@@ -6149,7 +3369,6 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
     }
 
     if (baseAct == 1 || baseAct == 3) {
-        if (touchMode == 21) { setAiEffortFromX(x0); snapAiEffort(); aiEffortActive = false; touchMode = 0; return; }
         if (touchMode == 12) { updateWheelHS(x0, y0, true); touchMode = 0; return; }
         if (touchMode == 13) { updateWheelVal(y0, true); touchMode = 0; return; }
         if (touchMode == 3 && moved) scene.saveToFile(currentProjectDir + "/scene.json");
@@ -6175,25 +3394,11 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
                     int tapCol = std::max(0, (int)((x0 - rViewport.x - gutterW) / adv));
                     lc_editor_set_cursor_line_col(tapLine, tapCol);
                     if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(true);
-                } else if (!showProjectsTab && currentIs3D && activeScript.empty() && rViewport.contains(x0, y0) && !runningLua && touchMode == 1) {
+                } else if (!showProjectsTab && currentIs3D && activeScript.empty() && rViewport.contains(x0, y0) && !runningLua) {
                     editorFocused = false;
                     if (callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
-                    // Roblox-like picking: the instance under the finger is selected, never
-                    // its parent folder/model. Empty space clears the selection.
                     std::string hitId = raycastPart(x0, y0);
-                    selectedId = hitId;
-                    multiSelectedIds.clear();
-                    propsScrollY = 0.0f;
-                    if (!hitId.empty()) {
-                        // Instances show up in the inspector / tree immediately.
-                        showProperties = true;
-                        showExplorer = true;
-                    }
-                    if (!hitId.empty()) {
-                        if (auto *n = scene.findById(hitId)) {
-                            camTargetX = n->posX; camTargetY = n->posY; camTargetZ = n->posZ;
-                        }
-                    }
+                    if (!hitId.empty()) selectedId = hitId;
                 }
             }
         }
@@ -6203,8 +3408,7 @@ void StudioApp::onTouch(int action, int pointerIndex, int pointerCount, const in
 
 void StudioApp::onTextInput(const std::string &utf8) {
     if (utf8.empty()) return;
-    if (modal == ModalKind::AI && aiPromptFocused) aiPrompt += utf8;
-    else if (modal == ModalKind::TEXT_PROMPT) promptValue += utf8;
+    if (modal == ModalKind::TEXT_PROMPT) promptValue += utf8;
     else if (commandFocused) commandText += utf8;
     else if (!activeScript.empty() && !showProjectsTab) {
         editorStatus.clear();
@@ -6217,12 +3421,6 @@ void StudioApp::onKeyCode(int keyCode) {
         while (!s.empty() && ((uint8_t)s.back() & 0xC0) == 0x80) s.pop_back();
         if (!s.empty()) s.pop_back();
     };
-    if (modal == ModalKind::AI && aiPromptFocused) {
-        if (keyCode == 67) popUtf8(aiPrompt);
-        else if (keyCode == 66) aiPrompt.push_back('\n');
-        else if (keyCode == 4 && callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
-        return;
-    }
     if (modal == ModalKind::TEXT_PROMPT) {
         if (keyCode == 67) popUtf8(promptValue);
         else if (keyCode == 66 && callbacks.setKeyboardVisible) callbacks.setKeyboardVisible(false);
