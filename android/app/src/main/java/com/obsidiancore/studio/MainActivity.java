@@ -65,14 +65,11 @@ public class MainActivity extends AppCompatActivity {
     private boolean userTouchingChat = false;
 
     // Repos tab
-    private EditText tokenInput;
-    private TextView accountText;
-    private EditText repoFilterInput;
     private EditText manualRepoInput;
     private EditText manualBranchInput;
     private LinearLayout repoListBox;
     private TextView repoChangesText;
-    private final List<String> fetchedRepos = new ArrayList<>();
+
 
     // Models tab
     private TextView activeModelInfoText;
@@ -137,8 +134,7 @@ public class MainActivity extends AppCompatActivity {
         refreshLocalModelsList();
         refreshRepoChangesUi();
 
-        if (!prefs.getString("github_token", "").isEmpty()) {
-            verifyTokenAndLoadRepos(true);
+        if (false) {
         }
         // Auto-load previously selected model silently so user can start chatting right away
         if (!selectedModelPathOrUri.isEmpty() && !LlamaEngine.nativeIsLoaded()) {
@@ -161,21 +157,6 @@ public class MainActivity extends AppCompatActivity {
 
     private int dpInt(float v) {
         return Math.round(dp(v));
-    }
-
-    // Restored after the GitHub tab removal: switches the pager page and highlights the button.
-    // Page order is Chat, Repos(local workspace), Models, Engine - the Actions page is gone.
-    private void switchTab(int idx) {
-        if (flipper == null) return;
-        if (idx < 0 || idx >= flipper.getChildCount()) idx = 0;
-        flipper.setDisplayedChild(idx);
-        for (int i = 0; i < navButtons.length; i++) {
-            Button b = navButtons[i];
-            if (b == null) continue;
-            b.setTextColor(i == idx ? Color.WHITE : Color.rgb(148, 163, 184));
-            b.setTypeface(null, i == idx ? android.graphics.Typeface.BOLD
-                                        : android.graphics.Typeface.NORMAL);
-        }
     }
 
     private File repoDirFor(String owner, String repo) {
@@ -241,7 +222,7 @@ public class MainActivity extends AppCompatActivity {
         navBar.setOrientation(LinearLayout.HORIZONTAL);
         navBar.setBackgroundColor(0xFF161616);
         navBar.setPadding(dpInt(6), dpInt(6), dpInt(6), dpInt(6));
-        String[] titles = {"Chat", "Repos", "Models", "Engine"};
+        String[] titles = {"Chat", "Workspace", "Models", "Engine"};
         for (int i = 0; i < titles.length; i++) {
             final int idx = i;
             Button b = new MaterialButton(this);
@@ -320,7 +301,7 @@ public class MainActivity extends AppCompatActivity {
         return box;
     }
 
-    // GitHub support was removed: the assistant works on the local workspace only.
+    // GitHub is gone: this page is the local workspace the assistant edits.
     private View buildReposTab() {
         ScrollView sv = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
@@ -336,9 +317,9 @@ public class MainActivity extends AppCompatActivity {
         box.addView(effortSlider, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         box.addView(sectionTitle("Local workspace"));
-        box.addView(infoText("GitHub is not connected. The AI edits the files of the active "
-            + "workspace on this device only."));
+        box.addView(infoText("GitHub is not connected. The AI edits files on this device only."));
         box.addView(spaceH(10));
+        box.addView(sectionTitle("Workspace"));
         manualRepoInput = styledEdit("workspace name");
         manualRepoInput.setText(activeRepo);
         box.addView(manualRepoInput);
@@ -349,7 +330,7 @@ public class MainActivity extends AppCompatActivity {
         box.addView(primaryBtn("Open workspace", v -> {
             String name = manualRepoInput.getText().toString().trim();
             if (name.isEmpty()) { toast("Enter a workspace name"); return; }
-            selectAndSyncRepo("local", name, manualBranchInput.getText().toString().trim());
+            openLocalWorkspace(name, manualBranchInput.getText().toString().trim());
         }));
         repoChangesText = infoText("");
         box.addView(repoChangesText);
@@ -357,23 +338,16 @@ public class MainActivity extends AppCompatActivity {
         return sv;
     }
 
-    private void verifyTokenAndLoadRepos(boolean silent) {
-        // GitHub removed: local workspace only.
-    }
-
-    private void renderRepoList() {
-        // GitHub removed: local workspace only.
-    }
-
-    private void selectAndSyncRepo(String owner, String repo, String branch) {
-        activeOwner = owner;
-        activeRepo = repo;
+    private void openLocalWorkspace(String name, String branch) {
+        activeOwner = "local";
+        activeRepo = name;
         activeBranch = branch == null || branch.isEmpty() ? "local" : branch;
-        if (activeWorkspace == null) activeWorkspace = new RepoWorkspace(repoDirFor(activeOwner, activeRepo));
+        activeWorkspace = new RepoWorkspace(repoDirFor(activeOwner, activeRepo));
         prefs.edit().putString("active_owner", activeOwner)
              .putString("active_repo", activeRepo)
              .putString("active_branch", activeBranch).apply();
         refreshHeader();
+        refreshRepoChangesUi();
     }
 
     private void syncActiveRepo() {
@@ -382,13 +356,397 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refreshRepoChangesUi() {
-        // GitHub removed: local workspace only.
+        if (repoChangesText == null || activeWorkspace == null) return;
+        try {
+            RepoWorkspace.Meta m = activeWorkspace.loadMeta();
+            repoChangesText.setText(m == null ? "" : ("baseline: " + m.owner + "/" + m.repo +
+                    " @" + m.branch + " " + m.commitSha));
+        } catch (Exception e) {
+            repoChangesText.setText("");
+        }
     }
 
-    private void openRepoFileBrowser() {
-        // GitHub removed: local workspace only.
+    private View buildModelsTab() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dpInt(12), dpInt(12), dpInt(12), dpInt(16));
+
+        box.addView(sectionTitle("Model"));
+        activeModelInfoText = infoText("No model selected");
+        box.addView(activeModelInfoText);
+
+        LinearLayout paramRow = new LinearLayout(this);
+        paramRow.setOrientation(LinearLayout.HORIZONTAL);
+        paramRow.setPadding(0, dpInt(6), 0, dpInt(6));
+        ctxBtn = smallBtn("Ctx: " + nCtx, v -> {
+            nCtx = (nCtx == 1024) ? 2048 : (nCtx == 2048 ? 4096 : 1024);
+            prefs.edit().putInt("n_ctx", nCtx).apply();
+            ctxBtn.setText("Ctx: " + nCtx);
+        });
+        threadsBtn = smallBtn("Threads: " + nThreads, v -> {
+            nThreads = (nThreads == 2) ? 3 : (nThreads == 3 ? 4 : (nThreads == 4 ? 6 : 2));
+            prefs.edit().putInt("n_threads", nThreads).apply();
+            threadsBtn.setText("Threads: " + nThreads);
+        });
+        tempBtn = smallBtn(String.format(Locale.US, "T:%.2f", temperature), v -> {
+            temperature = (temperature < 0.05f) ? 0.15f : (temperature < 0.30f ? 0.40f : 0.0f);
+            prefs.edit().putFloat("temperature", temperature).apply();
+            tempBtn.setText(String.format(Locale.US, "T:%.2f", temperature));
+        });
+        coolBtn = smallBtn(coolDelayMs > 0 ? "Cool" : "Turbo", v -> {
+            coolDelayMs = (coolDelayMs > 0) ? 0 : 2;
+            prefs.edit().putInt("cool_delay_ms", coolDelayMs).apply();
+            coolBtn.setText(coolDelayMs > 0 ? "Cool" : "Turbo");
+        });
+        paramRow.addView(ctxBtn);
+        paramRow.addView(spaceW(4));
+        paramRow.addView(threadsBtn);
+        paramRow.addView(spaceW(4));
+        paramRow.addView(tempBtn);
+        paramRow.addView(spaceW(4));
+        paramRow.addView(coolBtn);
+        box.addView(paramRow);
+
+        LinearLayout loadRow = new LinearLayout(this);
+        loadRow.setOrientation(LinearLayout.HORIZONTAL);
+        loadRow.setPadding(0, dpInt(4), 0, dpInt(8));
+        loadRow.addView(primaryBtn("Load", v -> loadSelectedModel(false)));
+        loadRow.addView(spaceW(6));
+        loadRow.addView(smallBtn("Unload", v -> {
+            LlamaEngine.unload();
+            refreshHeader();
+            activeModelInfoText.setText(selectedModelName.isEmpty() ? "No model selected" : selectedModelName);
+        }));
+        loadRow.addView(spaceW(6));
+        loadRow.addView(smallBtn("Pick .gguf", v -> modelPicker.launch(new String[]{"*/*"})));
+        box.addView(loadRow);
+
+        box.addView(sectionTitle("Local Models"));
+        localModelsBox = new LinearLayout(this);
+        localModelsBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(localModelsBox);
+
+        box.addView(spaceH(12));
+        box.addView(sectionTitle("Download Model"));
+
+        downloadProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        downloadProgress.setMax(100);
+        downloadProgress.setVisibility(View.GONE);
+        box.addView(downloadProgress);
+
+        LinearLayout dlStatusRow = new LinearLayout(this);
+        dlStatusRow.setOrientation(LinearLayout.HORIZONTAL);
+        dlStatusRow.setGravity(Gravity.CENTER_VERTICAL);
+        downloadStatusText = infoText("");
+        downloadStatusText.setVisibility(View.GONE);
+        cancelDownloadBtn = smallBtn("Cancel", v -> downloadCancel.set(true));
+        cancelDownloadBtn.setVisibility(View.GONE);
+        dlStatusRow.addView(downloadStatusText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        dlStatusRow.addView(cancelDownloadBtn);
+        box.addView(dlStatusRow);
+
+        customUrlInput = styledEdit("https://huggingface.co/.../model.gguf");
+        box.addView(customUrlInput);
+        LinearLayout customRow = new LinearLayout(this);
+        customRow.setOrientation(LinearLayout.HORIZONTAL);
+        customRow.setPadding(0, dpInt(6), 0, dpInt(10));
+        customRow.addView(primaryBtn("Download URL", v -> {
+            String u = customUrlInput.getText().toString().trim();
+            if (u.isEmpty()) { toast("Enter GGUF URL"); return; }
+            startModelDownload(u, "");
+        }));
+        box.addView(customRow);
+
+        for (ModelCatalog.CatalogEntry ce : ModelCatalog.CATALOG) {
+            LinearLayout card = cardContainer();
+            TextView t = new TextView(this);
+            t.setText(ce.title);
+            t.setTextColor(Color.WHITE);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.setTextSize(14f);
+            TextView sub = new TextView(this);
+            sub.setText(ce.subtitle);
+            sub.setTextColor(0xFFC8C8C8);
+            sub.setTextSize(12f);
+            sub.setPadding(0, dpInt(2), 0, dpInt(6));
+            card.addView(t);
+            card.addView(sub);
+            card.addView(smallBtn("Download", v -> startModelDownload(ce.url, ce.filename)));
+            box.addView(card);
+        }
+
+        sv.addView(box);
+        return sv;
     }
 
+    private void switchTab(int idx) {
+        flipper.setDisplayedChild(idx);
+        for (int i = 0; i < navButtons.length; i++) {
+            navButtons[i].setBackgroundColor(i == idx ? 0xFF4A4A4A : 0xFF242424);
+        }
+        if (idx == 1) refreshRepoChangesUi();
+        if (idx == 2) refreshLocalModelsList();
+        if (idx == 3) refreshEngineProjects();
+    }
+
+    // -------------------------------------------------------------------------
+    // Engine tab: native Obsidron runtime (Vulkan 3D + JIT scripting)
+    // -------------------------------------------------------------------------
+    private View buildEngineTab() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dpInt(12), dpInt(12), dpInt(12), dpInt(16));
+
+        box.addView(sectionTitle("Obsidron Engine"));
+        box.addView(infoText("Vulkan 3D engine + Obsidronium JIT runtime (libobsidian_native.so) "
+            + "and GGUF inference (libobsidian_ai.so)."));
+
+        LinearLayout createRow = new LinearLayout(this);
+        createRow.setOrientation(LinearLayout.HORIZONTAL);
+        createRow.setPadding(0, dpInt(8), 0, dpInt(8));
+        createRow.addView(primaryBtn("New 2D", v -> createEngineProject(0)));
+        createRow.addView(spaceW(6));
+        createRow.addView(primaryBtn("New 3D", v -> createEngineProject(1)));
+        createRow.addView(spaceW(6));
+        createRow.addView(smallBtn("Snake", v -> createEngineProject(2)));
+        box.addView(createRow);
+
+        box.addView(sectionTitle("Projects"));
+        engineProjectsBox = new LinearLayout(this);
+        engineProjectsBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(engineProjectsBox);
+        box.addView(spaceH(12));
+        TextView hint = infoText("Play открывает GamePlayerActivity: нативный движок исполняет main.obs "
+            + "и рисует сцену через Vulkan.");
+        box.addView(hint);
+
+        sv.addView(box);
+        return sv;
+    }
+
+    private void refreshEngineProjects() {
+        if (engineProjectsBox == null) return;
+        if (engineStore == null) engineStore = new ProjectStore(this);
+        engineProjectsBox.removeAllViews();
+        List<File> projects = engineStore.projects();
+        if (projects.isEmpty()) {
+            engineProjectsBox.addView(infoText("No projects yet — создайте 2D или 3D проект."));
+            return;
+        }
+        for (File project : projects) {
+            boolean is3D = engineStore.is3DProject(project);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dpInt(3), 0, dpInt(3));
+            TextView label = infoText(project.getName() + (is3D ? "  ·  3D" : "  ·  2D"));
+            row.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(primaryBtn("Play", v -> playEngineProject(project, is3D)));
+            row.addView(spaceW(6));
+            row.addView(smallBtn("Del", v -> confirmDeleteEngineProject(project)));
+            engineProjectsBox.addView(row);
+        }
+    }
+
+    private void createEngineProject(int kind) {
+        if (engineStore == null) engineStore = new ProjectStore(this);
+        try {
+            if (kind == 2) engineStore.createSnakeProject(null);
+            else if (kind == 1) engineStore.create3DProject(null);
+            else engineStore.createProject(null);
+        } catch (Exception e) {
+            toast("Не удалось создать проект: " + e.getMessage());
+            return;
+        }
+        refreshEngineProjects();
+    }
+
+    private void confirmDeleteEngineProject(File project) {
+        new AlertDialog.Builder(this)
+            .setMessage("Удалить проект \"" + project.getName() + "\"?")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить", (d, w) -> {
+                try {
+                    engineStore.delete(project);
+                } catch (Exception e) {
+                    toast("Не удалось удалить: " + e.getMessage());
+                    return;
+                }
+                refreshEngineProjects();
+            })
+            .show();
+    }
+
+    private void playEngineProject(File project, boolean is3D) {
+        Intent intent = new Intent(this, GamePlayerActivity.class);
+        intent.putExtra("projects_root", engineStore.root.getAbsolutePath());
+        intent.putExtra("project_name", project.getName());
+        intent.putExtra("is_3d", is3D);
+        startActivity(intent);
+    }
+
+    // -------------------------------------------------------------------------
+    // Chat / Autonomous Agent Loop
+    // -------------------------------------------------------------------------
+    private void applySavedEffort() {
+        AgentRuntime.maxTokensOverride = EffortSliderView.tokensFor(prefs.getInt("effort_stop", 1));
+    }
+
+    private void onSendOrStopClicked() {
+        applySavedEffort();
+        if (aiBusy) {
+            agent.abort();
+            sendStopBtn.setText("...");
+            return;
+        }
+        String text = chatInput.getText().toString().trim();
+        if (text.isEmpty()) return;
+        chatInput.setText("");
+
+        chatAdapter.addItem(new ChatAdapter.Item(ChatAdapter.ItemType.USER, "", text));
+        autoScrollEnabled = true;
+        forceScrollToBottom();
+
+        aiBusy = true;
+        sendStopBtn.setText("Stop");
+        statusPos = -1;
+        writingShown = false;
+        showOrUpdateStatus("Thinking...");
+
+        String token = ""; // GitHub removed
+        aiExec.execute(() -> {
+            agent.runTurn(text, token, activeWorkspace, activeOwner, activeRepo, activeBranch,
+                8, temperature, coolDelayMs, true, new AgentRuntime.Listener() {
+                @Override
+                public void onStatus(String status) {
+                    writingShown = false;
+                    runOnUiThread(() -> {
+                        showOrUpdateStatus(status);
+                        scrollToBottomIfFollowing();
+                    });
+                }
+
+                @Override
+                public void onStreamToken(String tok) {
+                    if (writingShown) return;
+                    writingShown = true;
+                    runOnUiThread(() -> {
+                        showOrUpdateStatus("Writing...");
+                        scrollToBottomIfFollowing();
+                    });
+                }
+
+                @Override
+                public void onCodeMessage(String title, String lang, String code) {
+                    writingShown = false;
+                    runOnUiThread(() -> {
+                        clearStatusItem();
+                        chatAdapter.addItem(new ChatAdapter.Item(ChatAdapter.ItemType.CODE_MESSAGE, title, lang, code));
+                        scrollToBottomIfFollowing();
+                    });
+                }
+
+                @Override
+                public void onBlocked(String toolName, String reason) {
+                    writingShown = false;
+                    runOnUiThread(() -> {
+                        clearStatusItem();
+                        chatAdapter.addItem(new ChatAdapter.Item(ChatAdapter.ItemType.BLOCKED, "Safety Guard", reason));
+                        scrollToBottomIfFollowing();
+                    });
+                }
+
+                @Override
+                public void onAssistantMessage(String message) {
+                    writingShown = false;
+                    runOnUiThread(() -> {
+                        clearStatusItem();
+                        chatAdapter.addItem(new ChatAdapter.Item(
+                            ChatAdapter.ItemType.ASSISTANT, "", message));
+                        scrollToBottomIfFollowing();
+                    });
+                }
+
+                @Override
+                public void onError(String error) {
+                    writingShown = false;
+                    runOnUiThread(() -> {
+                        clearStatusItem();
+                        chatAdapter.addItem(new ChatAdapter.Item(ChatAdapter.ItemType.ERROR, "", error));
+                        scrollToBottomIfFollowing();
+                    });
+                }
+
+                @Override
+                public void onRepoChanged() {
+                    runOnUiThread(() -> {
+                        refreshHeader();
+                        refreshRepoChangesUi();
+                    });
+                }
+            });
+
+            runOnUiThread(() -> {
+                aiBusy = false;
+                sendStopBtn.setText("Send");
+            });
+        });
+    }
+
+    private void showOrUpdateStatus(String status) {
+        if (statusPos < 0) {
+            statusPos = chatAdapter.getItemCount();
+            chatAdapter.addItem(new ChatAdapter.Item(ChatAdapter.ItemType.STATUS, "", status));
+        } else {
+            chatAdapter.replaceItem(statusPos,
+                new ChatAdapter.Item(ChatAdapter.ItemType.STATUS, "", status));
+        }
+    }
+
+    private void clearStatusItem() {
+        if (statusPos >= 0) {
+            chatAdapter.removeItem(statusPos);
+            statusPos = -1;
+        }
+    }
+
+    private boolean isRecyclerAtBottom() {
+        if (chatRecycler == null) return true;
+        int range = chatRecycler.computeVerticalScrollRange();
+        int extent = chatRecycler.computeVerticalScrollExtent();
+        int offset = chatRecycler.computeVerticalScrollOffset();
+        if (range <= extent) return true;
+        return (offset + extent) >= (range - dpInt(36));
+    }
+
+    private void forceScrollToBottom() {
+        int count = chatAdapter.getItemCount();
+        if (count > 0) {
+            chatRecycler.post(() -> {
+                int c = chatAdapter.getItemCount();
+                if (c > 0) chatRecycler.scrollToPosition(c - 1);
+            });
+        }
+    }
+
+    private void scrollToBottomIfFollowing() {
+        if (!autoScrollEnabled || userTouchingChat) return;
+        if (chatRecycler.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) return;
+        int count = chatAdapter.getItemCount();
+        if (count <= 0) return;
+        chatRecycler.post(() -> {
+            if (!autoScrollEnabled || userTouchingChat) return;
+            if (chatRecycler.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) return;
+            int c = chatAdapter.getItemCount();
+            if (c > 0) chatRecycler.scrollToPosition(c - 1);
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // GitHub Repos & Actions
+    // -------------------------------------------------------------------------
     private void showFileViewerDialog(String relPath) {
         try {
             String content = activeWorkspace.readFile(relPath, 1, 250);
@@ -415,15 +773,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // GitHub Actions support was removed together with the GitHub connection.
-    private View buildActionsTab() {
-        LinearLayout box = new LinearLayout(this);
-        box.setPadding(dpInt(12), dpInt(12), dpInt(12), dpInt(16));
-        box.addView(infoText("GitHub Actions is not available: this build is local-only."));
-        return box;
-    }
-
-   private void runManualBash() {
+    private void runManualBash() {
         if (activeWorkspace == null || !activeWorkspace.repoRoot.isDirectory()) {
             toast("Select a repository first");
             return;
