@@ -72,7 +72,7 @@ final class AgentRuntime {
         return "You are Obsidian AI, an elite autonomous software engineer on Android. Repo: "
             + repoDesc + " (token: " + tokenPresent + ").\n"
             + "QUALITY & WORKFLOW:\n"
-            + "- No <think> tags or filler. Reply concisely in the user's language.\n"
+            + "- Think first if it helps, then answer concisely in the user's language.\n"
             + "- Work autonomously end-to-end: inspect files, make minimal clean edits, run tests/checks, and let changes auto-push.\n"
             + "- Write complete, idiomatic, bug-free code with proper edge-case & error handling; never leave TODOs or placeholders.\n"
             + "- Always read_file before editing existing code; use edit_file with exact context (write_new_file only for new files).\n"
@@ -180,7 +180,7 @@ final class AgentRuntime {
                 contents[i] = msgs.get(i).content;
             }
 
-            String raw = LlamaEngine.nativeGenerate(roles, contents, 512, temperature, coolDelayMs,
+            String raw = LlamaEngine.nativeGenerate(roles, contents, 512, temperature, Math.min(coolDelayMs, 8),
                 new LlamaEngine.TokenCallback() {
                     @Override public void onToken(String tokenPiece) {
                         listener.onStreamToken(tokenPiece);

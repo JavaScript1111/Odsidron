@@ -89,7 +89,7 @@ void collectThinkSuppression(const llama_model *model) {
         int n = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, true);
         if (n <= 0) continue;
         std::string piece(buf, (size_t)n);
-        if (piece.find("<think>") != std::string::npos ||
+        if (false && piece.find("<think>") != std::string::npos ||
             piece.find("</think>") != std::string::npos ||
             piece.find("<thought>") != std::string::npos ||
             piece.find("<|thought|>") != std::string::npos ||
@@ -133,10 +133,9 @@ std::string formatChatPrompt(const llama_model *model, const std::vector<std::st
         }
         prompt += "<|im_start|>assistant\n";
     }
-    // Disable thinking prefill if template expects thinking tags
-    if (g_modelHasThinkTag && prompt.find("<think>") == std::string::npos) {
-        prompt += "<think>\n</think>\n";
-    }
+    // Thinking is left ON: the reasoning streams into the chat as "thoughts" before the answer.
+    // The old code appended an empty <think></think> here and banned the tags, which made every
+    // answer arrive as one silent block.
     return prompt;
 }
 
@@ -203,7 +202,7 @@ Java_com_obsidiancore_studio_LlamaEngine_nativeLoadModel(
     uint64_t params = llama_model_n_params(m);
     double bParams = params / 1e9;
     char info[512];
-    snprintf(info, sizeof(info), "OK:%s (%.2fB, ctx=%d, threads=%d, no-think)", desc, bParams, g_nCtx, g_nThreads);
+    snprintf(info, sizeof(info), "OK:%s (%.2fB, ctx=%d, threads=%d, think on)", desc, bParams, g_nCtx, g_nThreads);
     LOGI("Loaded model: %s", info);
     return env->NewStringUTF(info);
 }
@@ -335,9 +334,7 @@ Java_com_obsidiancore_studio_LlamaEngine_nativeGenerate(
     }
 
     std::string generated;
-    bool suppressingThink = false;
     bool firstVisibleSignaled = false;
-    int thinkTokensSkipped = 0;
     const int limit = std::min((int)maxTokens, std::max(64, g_nCtx - nPos));
 
     for (int step = 0; !failed && !g_abort.load() && step < limit; ++step) {
@@ -349,23 +346,7 @@ Java_com_obsidiancore_studio_LlamaEngine_nativeGenerate(
         if (n > 0) {
             generated.append(piece, (size_t)n);
 
-            // Safety fallback: if a model still emitted "<think>" split across tokens, fast-skip or suppress visible output
-            if (!suppressingThink && generated.size() <= 32 && generated.find("<think>") != std::string::npos) {
-                suppressingThink = true;
-            }
-            if (suppressingThink) {
-                thinkTokensSkipped++;
-                size_t closePos = generated.find("</think>");
-                if (closePos != std::string::npos) {
-                    suppressingThink = false;
-                    generated = generated.substr(closePos + 8);
-                } else if (thinkTokensSkipped >= 48) {
-                    // Cut off runaway thinking early
-                    break;
-                }
-            }
-
-            if (!suppressingThink && !firstVisibleSignaled && jCallback && cbTokMid) {
+            if (!firstVisibleSignaled && jCallback && cbTokMid) {
                 firstVisibleSignaled = true;
                 jstring jFirst = env->NewStringUTF("");
                 env->CallVoidMethod(jCallback, cbTokMid, jFirst);
