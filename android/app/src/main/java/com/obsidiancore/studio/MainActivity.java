@@ -47,7 +47,7 @@ public class MainActivity extends AppCompatActivity {
     private final AgentRuntime agent = new AgentRuntime();
 
     private ViewFlipper flipper;
-    private Button[] navButtons = new Button[5];
+    private Button[] navButtons = new Button[4];
 
     // Minimal header
     private TextView headerTitleText;
@@ -163,6 +163,21 @@ public class MainActivity extends AppCompatActivity {
         return Math.round(dp(v));
     }
 
+    // Restored after the GitHub tab removal: switches the pager page and highlights the button.
+    // Page order is Chat, Repos(local workspace), Models, Engine - the Actions page is gone.
+    private void switchTab(int idx) {
+        if (flipper == null) return;
+        if (idx < 0 || idx >= flipper.getChildCount()) idx = 0;
+        flipper.setDisplayedChild(idx);
+        for (int i = 0; i < navButtons.length; i++) {
+            Button b = navButtons[i];
+            if (b == null) continue;
+            b.setTextColor(i == idx ? Color.WHITE : Color.rgb(148, 163, 184));
+            b.setTypeface(null, i == idx ? android.graphics.Typeface.BOLD
+                                        : android.graphics.Typeface.NORMAL);
+        }
+    }
+
     private File repoDirFor(String owner, String repo) {
         String safe = (owner + "__" + repo).replaceAll("[^a-zA-Z0-9._-]", "_");
         return new File(new File(getFilesDir(), "repos"), safe);
@@ -226,7 +241,7 @@ public class MainActivity extends AppCompatActivity {
         navBar.setOrientation(LinearLayout.HORIZONTAL);
         navBar.setBackgroundColor(0xFF161616);
         navBar.setPadding(dpInt(6), dpInt(6), dpInt(6), dpInt(6));
-        String[] titles = {"Chat", "Repos", "Models", "Actions", "Engine"};
+        String[] titles = {"Chat", "Repos", "Models", "Engine"};
         for (int i = 0; i < titles.length; i++) {
             final int idx = i;
             Button b = new MaterialButton(this);
