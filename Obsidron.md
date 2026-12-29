@@ -890,3 +890,41 @@ game, and applies immediately:
 The checks live in `studio_lang.hpp` and are covered by
 `android/tests/test_project_templates.cpp`.
 
+### 27. A smaller, faster AI assistant
+
+The assistant had grown heavy: it streamed the answer token by token, re-wrapped the whole chat on
+every frame, and sent the entire brief plus every script it could find plus the last twenty messages
+on every turn. All of that is now gone, and the panel is one request with one answer.
+
+**One request, one answer.** The Java bridge no longer asks for a stream: it posts a plain JSON
+body, reads one JSON document and hands the `choices[0].message.content` back. The SSE reader, the
+partial-answer plumbing (`nativeStudioAiStream`, `onAiStream`, `aiStreamText`) and the live
+"Receiving..." status are deleted. While waiting, the chat shows `... thinking`.
+
+**Cheaper transport.** `Accept-Encoding: gzip` (inflated with `GZIPInputStream`), `Connection:
+keep-alive`, connect timeout 15 s (was 20 s), read timeout 120 s, `max_tokens` 1500 (was 2600),
+`temperature` 0.25, `provider.sort = "throughput"` so OpenRouter picks the fastest provider.
+
+**Smaller prompt.** `ai_prompt.hpp` holds the budget and `android/tests/test_ai_prompt.cpp` pins it:
+
+| item | before | now |
+| --- | --- | --- |
+| chat messages sent | 20 | 8 |
+| one user message | 4000 B | 1500 B |
+| one assistant message | 2500 B | 1200 B |
+| scene tree lines | 200 | 80 |
+| main.obs shown | 2400 B | 1200 B |
+| extra scripts (each) | 2 x 1800 B | 2 x 900 B |
+| system message | uncapped | 14000 B, head and tail kept |
+
+The static brief (~7 KB of literal text) is cached and only rebuilt when the project or the scripting
+dialect changes; the budget keeps the rules at the top and the newest context at the bottom and says
+so in the cut ("... (project context trimmed)").
+
+**No per-frame re-wrapping.** The chat used to measure every character of every message on every
+frame to find line breaks. The wrapped lines are now cached and rebuilt only when the log size, the
+newest message, the panel width, the font size or the busy marker changes.
+
+**No sound.** The assistant was never given audio output and still has none: answers are text only,
+nothing is spoken, recorded or played.
+

@@ -59,6 +59,12 @@ jobs:
           g++ -std=c++17 -O1 -I android/tests \
               android/tests/test_project_smoke.cpp /tmp/obsidian_core.o -o /tmp/test_project_smoke -lm
           /tmp/test_project_smoke
+      - name: Verify the AI prompt budget (host test)
+        shell: bash
+        run: |
+          g++ -std=c++17 -O1 -I android/app/src/main/cpp \
+              android/tests/test_ai_prompt.cpp -o /tmp/test_ai_prompt
+          /tmp/test_ai_prompt
       - name: Verify AI chat JSON (host test)
         shell: bash
         run: |

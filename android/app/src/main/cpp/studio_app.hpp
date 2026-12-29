@@ -107,6 +107,19 @@ public:
     // Scripting dialect for the open project: StudioLang::OBSIDRONIUM (default) or StudioLang::LUA.
     // Both run on the same C runtime; see studio_lang.hpp. Stored in <project>/project.json.
     int scriptLang = 0;
+    // Static half of the AI system prompt, rebuilt only when the project or the dialect changes.
+    // Wrapped chat lines. Wrapping measures every character of every message, and the panel is
+    // redrawn every frame, so the result is cached and only rebuilt when the chat changes.
+    struct AiLine {
+        std::string text;
+        uint32_t col;
+        bool user;
+    };
+    std::vector<AiLine> aiLines;
+    unsigned long long aiLinesKey = 0;
+    std::string aiBriefCache;
+    int aiBriefLang = -1;
+    std::string aiBriefProject;
     void loadProjectSettings();
     void saveProjectSettings();
     void reportScriptNotes();
@@ -179,7 +192,6 @@ public:
     std::string aiChatProject;   // project the loaded log belongs to
     int aiAppliedActions = 0;
     bool aiRetryUsed = false;
-    std::string aiStreamText;   // partially received answer, shown live
     std::string aiActionSummary;   // one line per applied action, kept in the chat memory
 
     // APK export settings (Build APK dialog)
@@ -304,7 +316,6 @@ public:
     int restoreAiBackups(bool report);
     bool aiInjectRequire(const std::string &module);
     void onAiResult(bool ok, const std::string &content);
-    void onAiStream(const std::string &partial);
     void onAiModels(const std::string &list);
     void aiSend();
     void aiRequest(const std::string &extraSystem);
@@ -317,6 +328,7 @@ public:
     std::string aiProjectContext();
     int aiChatLineCount(float maxW, float pxSize);
     void renderAiChat(float x, float y, float w, float h, float pxSize);
+    void buildAiLines(float maxW, float pxSize);
     // In-game HUD: FPS badge + console overlay (prints and runtime errors).
     void renderGameOverlay(const Rect &area);
     void pushGameConsole(const std::string &text, bool error);

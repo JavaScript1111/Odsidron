@@ -418,11 +418,6 @@ Java_com_obsidiancore_studio_MainActivity_nativeStudioGameResult(JNIEnv *env, jc
     if (g_studio) g_studio->onGameSaved(ok == JNI_TRUE, fromJava(env, jMsg));
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_obsidiancore_studio_MainActivity_nativeStudioAiStream(JNIEnv *env, jclass, jstring jPartial) {
-    std::lock_guard<std::mutex> lk(g_studioMutex);
-    if (g_studio) g_studio->onAiStream(fromJava(env, jPartial));
-}
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_obsidiancore_studio_MainActivity_nativeStudioAiModels(JNIEnv *env, jclass, jstring jList) {

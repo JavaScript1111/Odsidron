@@ -40,6 +40,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.util.zip.GZIPInputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -372,19 +373,22 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
                 body.put("model", model == null || model.trim().isEmpty()
                         ? "deepseek/deepseek-chat-v3-0324:free" : model.trim());
                 body.put("messages", new JSONArray(messagesJson));
-                body.put("temperature", 0.3);
-                body.put("max_tokens", 2600);
-                body.put("stream", true);
-                // Let OpenRouter pick the fastest provider for this model.
+                body.put("temperature", 0.25);
+                body.put("max_tokens", 1500);
+                // No streaming: one request, one answer. The studio shows "Thinking..." and then
+                // the whole reply, which is simpler and does not re-serialise a growing string
+                // on every token. gzip cuts the response roughly in half.
                 body.put("provider", new JSONObject().put("sort", "throughput"));
 
                 conn = (HttpURLConnection) new URL("https://openrouter.ai/api/v1/chat/completions").openConnection();
                 conn.setRequestMethod("POST");
-                conn.setConnectTimeout(20000);
-                conn.setReadTimeout(180000);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(120000);
                 conn.setRequestProperty("Authorization", "Bearer " + key.trim());
                 conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("Accept", "text/event-stream");
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Accept-Encoding", "gzip");
+                conn.setRequestProperty("Connection", "keep-alive");
                 conn.setRequestProperty("HTTP-Referer", "https://github.com/JavaScript1111/Odsidron");
                 conn.setRequestProperty("X-Title", "Obsidian Core Studio");
                 conn.setDoOutput(true);
@@ -395,65 +399,39 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
                 if (code >= 400) {
                     throw new IllegalStateException("HTTP " + code + ": " + readAll(conn.getErrorStream()));
                 }
-                // Server-sent events: every "data:" line carries a content delta, so the chat can
-                // show progress instead of freezing until the whole answer is finished.
-                StringBuilder full = new StringBuilder();
-                StringBuilder raw = new StringBuilder();
-                long lastPush = 0;
-                try (BufferedReader br = new BufferedReader(
-                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        if (raw.length() < 200000) raw.append(line).append('\n');
-                        if (!line.startsWith("data:")) continue;
-                        String data = line.substring(5).trim();
-                        if (data.isEmpty() || data.equals("[DONE]")) {
-                            if (data.equals("[DONE]")) break;
-                            continue;
-                        }
-                        JSONObject chunk;
-                        try {
-                            chunk = new JSONObject(data);
-                        } catch (Exception ignored) {
-                            continue;
-                        }
-                        JSONArray choices = chunk.optJSONArray("choices");
-                        if (choices == null || choices.length() == 0) continue;
-                        JSONObject delta = choices.getJSONObject(0).optJSONObject("delta");
-                        if (delta == null) continue;
-                        String piece = delta.optString("content", "");
-                        if (piece.isEmpty()) continue;
-                        full.append(piece);
-                        long now = System.currentTimeMillis();
-                        if (now - lastPush > 150) {
-                            lastPush = now;
-                            nativeStudioAiStream(full.toString());
-                        }
+                String text = readAllGzip(conn);
+                String answer = "";
+                if (text.startsWith("{")) {
+                    JSONObject whole = new JSONObject(text);
+                    JSONArray ch = whole.optJSONArray("choices");
+                    if (ch != null && ch.length() > 0) {
+                        JSONObject msg = ch.getJSONObject(0).optJSONObject("message");
+                        if (msg != null) answer = msg.optString("content", "");
                     }
                 }
-                if (full.length() == 0) {
-                    // Some providers ignore "stream" and answer with one JSON document.
-                    String text = raw.toString().trim();
-                    if (text.startsWith("{")) {
-                        try {
-                            JSONObject whole = new JSONObject(text);
-                            JSONArray ch = whole.optJSONArray("choices");
-                            if (ch != null && ch.length() > 0) {
-                                JSONObject msg = ch.getJSONObject(0).optJSONObject("message");
-                                if (msg != null) full.append(msg.optString("content", ""));
-                            }
-                        } catch (Exception ignored) {
-                        }
-                    }
-                }
-                if (full.length() == 0) throw new IllegalStateException("The model returned an empty answer");
-                nativeStudioAiResult(true, full.toString());
+                if (answer == null || answer.trim().isEmpty())
+                    throw new IllegalStateException("The model returned an empty answer");
+                nativeStudioAiResult(true, answer);
             } catch (Exception e) {
                 nativeStudioAiResult(false, describeAiError(e));
             } finally {
                 if (conn != null) conn.disconnect();
             }
         }, "ObsidianAi").start();
+    }
+
+    // Reads the response, transparently inflating it when the server used gzip.
+    private static String readAllGzip(HttpURLConnection conn) throws Exception {
+        InputStream raw = conn.getInputStream();
+        String enc = conn.getContentEncoding();
+        InputStream in = raw;
+        if (enc != null && enc.toLowerCase().contains("gzip")) in = new GZIPInputStream(raw);
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            return sb.toString().trim();
+        }
     }
 
     private static String readAll(InputStream is) throws Exception {
@@ -1030,7 +1008,6 @@ public class MainActivity extends AppCompatActivity implements Choreographer.Fra
     private static native void nativeStudioSetAppIcon(String absPath);
     private static native void nativeStudioAiResult(boolean ok, String content);
     private static native void nativeStudioAiModels(String list);
-    private static native void nativeStudioAiStream(String partial);
     private static native void nativeStudioGameResult(boolean ok, String message);
     private static native void nativeStudioApplyModel(String nodeId, String relPath);
     private static native void nativeStudioApkResult(boolean ok, String msg);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT - Obsidian Core Studio, see LICENSE
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "ai_guards.hpp"
+#include "ai_prompt.hpp"
 #include "studio_cull.hpp"
 #include "studio_lang.hpp"
 #include "studio_app.hpp"
@@ -3590,7 +3591,7 @@ std::string StudioApp::aiProjectContext() {
     if (SceneNode *sel = selectedNode())
         ctx += "selected: " + sel->name + " (" + sel->className + ")\n";
     ctx += "nodes:\n";
-    int budget = 200;
+    int budget = AiPrompt::kMaxNodes;
     std::function<void(const SceneNode &, int)> walk = [&](const SceneNode &n, int depth) {
         if (budget <= 0) return;
         --budget;
@@ -3639,21 +3640,21 @@ std::string StudioApp::aiProjectContext() {
         bool mainDone = false;
         for (size_t i = 0; i < scripts.size() && i < 4; ++i) {
             if (scripts[i] == "main.obs" || scripts[i] == "main.lua") {
-                dumpFile(scripts[i], 2400);
+                dumpFile(scripts[i], AiPrompt::kMainSourceCap);
                 mainDone = true;
             }
         }
         if (!mainDone && scripts.size() > 0) {
             if (std::find(scripts.begin(), scripts.end(), std::string("main.obs")) != scripts.end())
-                dumpFile("main.obs", 2400);
+                dumpFile("main.obs", AiPrompt::kMainSourceCap);
         }
         int extra = 0;
         for (const auto &rel : scripts) {
             if (rel == "main.obs" || rel == "main.lua") continue;
             if (rel.find("obsidian_sdk") != std::string::npos) continue;
-            if (extra >= 2) break;
+            if (extra >= AiPrompt::kMaxScriptSources) break;
             if (rel.rfind("scripts/", 0) != 0) continue;
-            dumpFile(rel, 1800);
+            dumpFile(rel, AiPrompt::kScriptSourceCap);
             ++extra;
         }
     }
@@ -4313,17 +4314,24 @@ void StudioApp::aiClearChat() {
 }
 
 // The whole conversation plus a fresh project snapshot, as an OpenRouter messages array.
+// The static brief is cached: it is ~7 KB of literal text that only changes when the project or
+// the scripting dialect changes, and rebuilding it on every turn was pure waste.
 std::string StudioApp::aiBuildMessages(const std::string &extraSystem) {
-    std::string system = aiEngineBrief();
+    if (aiBriefCache.empty() || aiBriefLang != scriptLang || aiBriefProject != currentProjectName) {
+        aiBriefCache = aiEngineBrief();
+        aiBriefLang = scriptLang;
+        aiBriefProject = currentProjectName;
+    }
+    std::string system = aiBriefCache;
     system += "\n\n" + aiProjectContext();
     if (!extraSystem.empty()) system += "\n\n" + extraSystem;
+    system = AiPrompt::fitToBudget(system);
     std::string json = "[{\"role\":\"system\",\"content\":" + MiniJson::esc(system) + "}";
-    size_t start = aiChatLog.size() > 20 ? aiChatLog.size() - 20 : 0;
+    size_t start = AiPrompt::historyStart(aiChatLog.size());
     for (size_t i = start; i < aiChatLog.size(); ++i) {
         const AiMsg &m = aiChatLog[i];
-        std::string text = m.text;
-        size_t limit = m.user ? 4000 : 2500;
-        if (text.size() > limit) text = text.substr(0, limit) + "\n...";
+        std::string text = AiPrompt::clampText(
+            m.text, (size_t)(m.user ? AiPrompt::kUserCap : AiPrompt::kAssistantCap));
         json += ",{\"role\":\"";
         json += m.user ? "user" : "assistant";
         json += "\",\"content\":" + MiniJson::esc(text) + "}";
@@ -4345,37 +4353,25 @@ void StudioApp::aiRequest(const std::string &extraSystem) {
 // Wraps the conversation and paints the visible page. Scrolling is measured in lines from
 // the newest message, so the newest answer is always on screen after a reply.
 void StudioApp::renderAiChat(float x, float y, float w, float h, float pxSize) {
-    struct Line { std::string text; uint32_t col; bool user; };
-    std::vector<Line> lines;
     float maxW = w - 22.0f * density;
-    for (const auto &m : aiChatLog) {
-        std::string body = (m.user ? "> " : "") + m.text;
-        uint32_t col = m.user ? Col::accent() : Col::text();
-        std::string cur;
-        for (size_t i = 0; i < body.size(); ++i) {
-            char ch = body[i];
-            bool brk = (ch == '\n');
-            if (!brk && font.measureWidth(cur + ch, pxSize) > maxW) brk = true;
-            if (brk) {
-                lines.push_back({cur, col, m.user});
-                cur.clear();
-                if (ch == '\n') continue;
-            }
-            cur.push_back(ch);
-        }
-        if (!cur.empty()) lines.push_back({cur, col, m.user});
-        lines.push_back({"", Col::muted(), false});
+    // Re-wrap only when something actually changed: the size of the log, the size of the newest
+    // message, the panel width, the font size or the busy marker.
+    unsigned long long key = 1469598103934665603ull;
+    auto mix = [&key](unsigned long long v) {
+        key ^= v;
+        key *= 1099511628211ull;
+    };
+    mix((unsigned long long)aiChatLog.size());
+    mix((unsigned long long)maxW);
+    mix((unsigned long long)(pxSize * 100.0f));
+    mix(aiBusy ? 1u : 0u);
+    if (!aiChatLog.empty()) mix((unsigned long long)aiChatLog.back().text.size());
+    if (key != aiLinesKey) {
+        aiLinesKey = key;
+        aiLines.clear();
+        buildAiLines(maxW, pxSize);
     }
-    if (aiBusy) {
-        if (aiStreamText.empty()) {
-            lines.push_back({"... thinking", Col::accent(), false});
-        } else {
-            std::string tail = aiStreamText;
-            if (tail.size() > 160) tail = "..." + tail.substr(tail.size() - 160);
-            lines.push_back({tail, Col::muted(), false});
-        }
-    }
-
+    const std::vector<AiLine> &lines = aiLines;
     float lineH = pxSize + 3.0f * density;
     int visible = std::max(1, (int)(h / lineH));
     int total = (int)lines.size();
@@ -4400,6 +4396,29 @@ void StudioApp::renderAiChat(float x, float y, float w, float h, float pxSize) {
                    aiChatScroll = std::max(0, aiChatScroll - visible);
                });
     }
+}
+
+// The actual wrap. Called from renderAiChat only when the cache key changes.
+void StudioApp::buildAiLines(float maxW, float pxSize) {
+    for (const auto &m : aiChatLog) {
+        std::string body = (m.user ? "> " : "") + m.text;
+        uint32_t col = m.user ? Col::accent() : Col::text();
+        std::string cur;
+        for (size_t i = 0; i < body.size(); ++i) {
+            char ch = body[i];
+            bool brk = (ch == '\n');
+            if (!brk && font.measureWidth(cur + ch, pxSize) > maxW) brk = true;
+            if (brk) {
+                aiLines.push_back({cur, col, m.user});
+                cur.clear();
+                if (ch == '\n') continue;
+            }
+            cur.push_back(ch);
+        }
+        if (!cur.empty()) aiLines.push_back({cur, col, m.user});
+        aiLines.push_back({"", Col::muted(), false});
+    }
+    if (aiBusy) aiLines.push_back({"... thinking", Col::accent(), false});
 }
 
 void StudioApp::aiSend() {
@@ -4444,7 +4463,6 @@ void StudioApp::aiSend() {
     aiRetryUsed = false;
     aiLastScriptError.clear();
     aiAppliedActions = 0;
-    aiStreamText.clear();
     aiStatus = "Thinking...";
     aiRequest("");
 }
@@ -4458,16 +4476,10 @@ void StudioApp::aiRepairStep(const std::string &reason) {
     aiRequest(extra);
 }
 
-// Streaming: the bridge pushes the answer as it arrives, so the chat shows it growing instead
-// of freezing. Only the tail is kept - it is a progress indicator, not the answer.
-void StudioApp::onAiStream(const std::string &partial) {
-    if (partial.empty()) return;
-    aiStreamText = partial.size() > 400 ? partial.substr(partial.size() - 400) : partial;
-    aiStatus = "Receiving... " + std::to_string(partial.size()) + " chars";
-}
-
+// One request, one answer: the panel says "Thinking..." until it arrives. Streaming used to push
+// the partial text into this function several times a second, which re-copied the whole answer
+// every time and made the chat flicker.
 void StudioApp::onAiResult(bool ok, const std::string &content) {
-    aiStreamText.clear();
     if (!ok) {
         aiBusy = false;
         aiStatus = "Error: " + content;
