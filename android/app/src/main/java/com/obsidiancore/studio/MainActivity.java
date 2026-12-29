@@ -360,7 +360,7 @@ public class MainActivity extends AppCompatActivity {
         try {
             RepoWorkspace.Meta m = activeWorkspace.loadMeta();
             repoChangesText.setText(m == null ? "" : ("baseline: " + m.owner + "/" + m.repo +
-                    " @" + m.branch + " " + m.commitSha));
+                    " @" + m.branch + " " + m.headSha));
         } catch (Exception e) {
             repoChangesText.setText("");
         }
