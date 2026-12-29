@@ -39,9 +39,11 @@ public class AgentRuntimeTest {
     }
 
     @Test
-    public void systemPromptDisablesThinkingAndIsCompact() {
+    public void systemPromptAllowsThinkingAndIsCompact() {
         String prompt = AgentRuntime.buildSystemPrompt(null, "no");
-        assertTrue(prompt.contains("No <think> tags"));
+        // Thinking is on: the model reasons in the chat before the answer.
+        assertTrue(prompt.contains("Think first"));
+        assertFalse(prompt.contains("No <think> tags"));
         assertTrue(prompt.contains("Work autonomously"));
         assertTrue(prompt.contains("edge-case"));
         assertTrue(prompt.contains("read_file before editing"));
