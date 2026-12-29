@@ -81,9 +81,8 @@ final class AgentRuntime {
             + "<tool_call>{\"name\":\"TOOL\",\"arguments\":{...}}</tool_call>\n"
             + "list_files(dir,max_depth), read_file(path,start_line,end_line), grep_search(query,path), "
             + "edit_file(path,old_text,new_text), write_new_file(path,content), run_bash(command), "
-            + "git_status_diff(), github_push_commit(message,branch), github_list_workflows(), "
-            + "github_run_action(workflow,ref,inputs), github_action_status(run_id), "
-            + "github_create_branch(from_branch,new_branch), github_create_pr(title,body,head,base).";
+            + "git_status_diff(). Everything happens in the local workspace: no GitHub, no push, "
+            + "no pull request.";
     }
 
     static ParsedTurn parseResponse(String raw) {
@@ -133,6 +132,8 @@ final class AgentRuntime {
         return new ParsedTurn(thought.toString().trim(), toolName, toolArgs, work);
     }
 
+    static volatile int maxTokensOverride = 512;
+
     void runTurn(String userMessage, String githubToken, RepoWorkspace ws,
                  String activeOwner, String activeRepo, String activeBranch,
                  int maxSteps, float temperature, int coolDelayMs, boolean autoPush, Listener listener) {
@@ -143,7 +144,7 @@ final class AgentRuntime {
         }
 
         // Auto-sync selected repository if not synced locally yet
-        boolean hasToken = githubToken != null && !githubToken.trim().isEmpty();
+        boolean hasToken = false; // GitHub connection removed
         if (ws != null && !ws.metaFile().isFile() && hasToken
             && activeOwner != null && !activeOwner.isEmpty()
             && activeRepo != null && !activeRepo.isEmpty()) {
@@ -180,7 +181,7 @@ final class AgentRuntime {
                 contents[i] = msgs.get(i).content;
             }
 
-            String raw = LlamaEngine.nativeGenerate(roles, contents, 512, temperature, Math.min(coolDelayMs, 8),
+            String raw = LlamaEngine.nativeGenerate(roles, contents, maxTokensOverride, temperature, Math.min(coolDelayMs, 8),
                 new LlamaEngine.TokenCallback() {
                     @Override public void onToken(String tokenPiece) {
                         listener.onStreamToken(tokenPiece);
