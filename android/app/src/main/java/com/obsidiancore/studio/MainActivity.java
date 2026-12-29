@@ -125,6 +125,7 @@ public class MainActivity extends AppCompatActivity {
         selectedModelName = prefs.getString("selected_model_name", "");
         int defaultThreads = Math.min(4, Math.max(2, Runtime.getRuntime().availableProcessors() / 2));
         nCtx = prefs.getInt("n_ctx", 2048);
+        AgentRuntime.contextTokens = nCtx;
         nThreads = prefs.getInt("n_threads", defaultThreads);
         temperature = prefs.getFloat("temperature", 0.70f);
         if (temperature < 0.25f) {
@@ -396,6 +397,7 @@ public class MainActivity extends AppCompatActivity {
         ctxBtn = smallBtn("Ctx: " + nCtx, v -> {
             nCtx = (nCtx == 1024) ? 2048 : (nCtx == 2048 ? 4096 : 1024);
             prefs.edit().putInt("n_ctx", nCtx).apply();
+            AgentRuntime.contextTokens = nCtx;
             ctxBtn.setText("Ctx: " + nCtx);
         });
         threadsBtn = smallBtn("Threads: " + nThreads, v -> {

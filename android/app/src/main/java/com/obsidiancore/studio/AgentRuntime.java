@@ -432,12 +432,31 @@ final class AgentRuntime {
         }
     }
 
+    /** Context window the model was loaded with; MainActivity keeps this in sync. */
+    static volatile int contextTokens = 2048;
+
+    private static int historyCharBudget() {
+        int reserve = maxTokensOverride > 0 ? maxTokensOverride : 512;
+        int promptTokens = Math.max(256, contextTokens - reserve - 64);
+        return promptTokens * 3; // ~3 chars per token, conservative on purpose
+    }
+
     private void trimHistory() {
         // Drop oldest 4 messages at once so subsequent steps keep hitting the KV-cache prefix
-        if (history.size() > 22) {
+        while (history.size() > 22) {
             for (int i = 0; i < 4 && !history.isEmpty(); i++) {
                 history.remove(0);
             }
+        }
+        // A long file dump used to push the real question out of the window, and the model
+        // then answered from a mangled prompt - which looked like "the same answer again".
+        int total = 0;
+        for (ChatMessage m : history) {
+            total += m.content.length();
+        }
+        int budget = historyCharBudget();
+        while (total > budget && history.size() > 2) {
+            total -= history.remove(0).content.length();
         }
     }
 }
