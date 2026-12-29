@@ -89,6 +89,33 @@ void probeModel(const llama_model *model) {
     LOGI("Model probe: vocab=%d, templateHasThink=%d, bannedTokens=0", g_nVocab, g_modelHasThinkTag ? 1 : 0);
 }
 
+// Largest prefix of s that does not end in the middle of a UTF-8 character, so a Java
+// string built from it is always valid (a single token can split a multi-byte character).
+size_t utf8CompletePrefix(const std::string &s) {
+    size_t i = s.size();
+    size_t cont = 0;
+    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) {
+        --i;
+        ++cont;
+        if (cont > 3) {
+            return s.size();
+        }
+    }
+    if (i == 0) {
+        return 0;
+    }
+    const unsigned char lead = (unsigned char)s[i - 1];
+    size_t need = 1;
+    if ((lead & 0x80) == 0x00) need = 1;
+    else if ((lead & 0xE0) == 0xC0) need = 2;
+    else if ((lead & 0xF0) == 0xE0) need = 3;
+    else if ((lead & 0xF8) == 0xF0) need = 4;
+    if (cont + 1 < need) {
+        return i - 1;
+    }
+    return s.size();
+}
+
 std::string formatChatPrompt(const llama_model *model, const std::vector<std::string> &roles, const std::vector<std::string> &contents) {
     std::vector<llama_chat_message> msgs;
     msgs.reserve(roles.size());
@@ -341,7 +368,7 @@ Java_com_obsidiancore_studio_LlamaEngine_nativeGenerate(
     }
 
     std::string generated;
-    bool firstVisibleSignaled = false;
+    size_t emitted = 0;
     const int limit = std::min((int)maxTokens, std::max(64, g_nCtx - nPos));
 
     for (int step = 0; !failed && !g_abort.load() && step < limit; ++step) {
@@ -353,11 +380,18 @@ Java_com_obsidiancore_studio_LlamaEngine_nativeGenerate(
         if (n > 0) {
             generated.append(piece, (size_t)n);
 
-            if (!firstVisibleSignaled && jCallback && cbTokMid) {
-                firstVisibleSignaled = true;
-                jstring jFirst = env->NewStringUTF("");
-                env->CallVoidMethod(jCallback, cbTokMid, jFirst);
-                env->DeleteLocalRef(jFirst);
+            if (jCallback && cbTokMid) {
+                // Real word-by-word streaming: hand every complete UTF-8 piece to Java.
+                const size_t cut = utf8CompletePrefix(generated);
+                if (cut > emitted) {
+                    const std::string delta = generated.substr(emitted, cut - emitted);
+                    emitted = cut;
+                    jstring jPiece = env->NewStringUTF(delta.c_str());
+                    if (jPiece) {
+                        env->CallVoidMethod(jCallback, cbTokMid, jPiece);
+                        env->DeleteLocalRef(jPiece);
+                    }
+                }
             }
         }
 

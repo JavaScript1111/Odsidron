@@ -60,6 +60,10 @@ public class MainActivity extends AppCompatActivity {
     private EffortSliderView effortSlider;
     private volatile boolean aiBusy = false;
     private int statusPos = -1;
+    private int streamPos = -1;
+    private volatile boolean streamActive;
+    private final StringBuilder streamBuf = new StringBuilder();
+    private long lastStreamPostNs;
     private volatile boolean writingShown = false;
     private boolean autoScrollEnabled = true;
     private boolean userTouchingChat = false;
@@ -204,6 +208,8 @@ public class MainActivity extends AppCompatActivity {
             agent.clearHistory();
             chatAdapter.clear();
             statusPos = -1;
+            streamPos = -1;
+            streamActive = false;
             writingShown = false;
             autoScrollEnabled = true;
         });
@@ -633,6 +639,10 @@ public class MainActivity extends AppCompatActivity {
         aiBusy = true;
         sendStopBtn.setText("Stop");
         statusPos = -1;
+        streamPos = -1;
+        streamActive = true;
+        synchronized (streamBuf) { streamBuf.setLength(0); }
+        lastStreamPostNs = 0;
         writingShown = false;
         showOrUpdateStatus("Thinking...");
 
@@ -653,10 +663,28 @@ public class MainActivity extends AppCompatActivity {
 
                 @Override
                 public void onStreamToken(String tok) {
-                    if (writingShown) return;
-                    writingShown = true;
+                    if (tok == null || tok.isEmpty()) return;
+                    synchronized (streamBuf) { streamBuf.append(tok); }
+                    long now = System.nanoTime();
+                    // ~50 ms between UI updates keeps the word-by-word feel without flooding the list
+                    if (now - lastStreamPostNs < 50_000_000L) return;
+                    lastStreamPostNs = now;
+                    flushStreamBuffer();
+                }
+
+                @Override
+                public void onThought(String thought) {
+                    if (thought == null || thought.isEmpty()) return;
+                    final String text = thought;
                     runOnUiThread(() -> {
-                        showOrUpdateStatus("Writing...");
+                        clearStatusItem();
+                        ChatAdapter.Item item = new ChatAdapter.Item(ChatAdapter.ItemType.THOUGHT, "", text);
+                        if (streamPos >= 0) {
+                            chatAdapter.replaceItem(streamPos, item);
+                            streamPos = -1;
+                        } else {
+                            chatAdapter.addItem(item);
+                        }
                         scrollToBottomIfFollowing();
                     });
                 }
@@ -664,8 +692,10 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onCodeMessage(String title, String lang, String code) {
                     writingShown = false;
+                    streamActive = false;
                     runOnUiThread(() -> {
                         clearStatusItem();
+                        dropStreamItem();
                         chatAdapter.addItem(new ChatAdapter.Item(ChatAdapter.ItemType.CODE_MESSAGE, title, lang, code));
                         scrollToBottomIfFollowing();
                     });
@@ -674,8 +704,10 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onBlocked(String toolName, String reason) {
                     writingShown = false;
+                    streamActive = false;
                     runOnUiThread(() -> {
                         clearStatusItem();
+                        dropStreamItem();
                         chatAdapter.addItem(new ChatAdapter.Item(ChatAdapter.ItemType.BLOCKED, "Safety Guard", reason));
                         scrollToBottomIfFollowing();
                     });
@@ -684,10 +716,17 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onAssistantMessage(String message) {
                     writingShown = false;
+                    streamActive = false;
                     runOnUiThread(() -> {
                         clearStatusItem();
-                        chatAdapter.addItem(new ChatAdapter.Item(
-                            ChatAdapter.ItemType.ASSISTANT, "", message));
+                        ChatAdapter.Item item = new ChatAdapter.Item(
+                            ChatAdapter.ItemType.ASSISTANT, "", message);
+                        if (streamPos >= 0) {
+                            chatAdapter.replaceItem(streamPos, item);
+                            streamPos = -1;
+                        } else {
+                            chatAdapter.addItem(item);
+                        }
                         scrollToBottomIfFollowing();
                     });
                 }
@@ -695,8 +734,10 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onError(String error) {
                     writingShown = false;
+                    streamActive = false;
                     runOnUiThread(() -> {
                         clearStatusItem();
+                        dropStreamItem();
                         chatAdapter.addItem(new ChatAdapter.Item(ChatAdapter.ItemType.ERROR, "", error));
                         scrollToBottomIfFollowing();
                     });
@@ -716,6 +757,41 @@ public class MainActivity extends AppCompatActivity {
                 sendStopBtn.setText("Send");
             });
         });
+    }
+
+    /** Pushes buffered model tokens into the live assistant bubble. */
+    private void flushStreamBuffer() {
+        if (!streamActive) return;
+        final String chunk;
+        synchronized (streamBuf) {
+            if (streamBuf.length() == 0) return;
+            chunk = cleanStreamChunk(streamBuf.toString());
+            streamBuf.setLength(0);
+        }
+        if (chunk.isEmpty()) return;
+        runOnUiThread(() -> {
+            if (!streamActive) return;
+            clearStatusItem();
+            if (streamPos < 0) streamPos = chatAdapter.startStreamingAssistant();
+            chatAdapter.appendStream(streamPos, chunk);
+            if (writingShown) writingShown = false;
+            scrollToBottomIfFollowing();
+        });
+    }
+
+    private static String cleanStreamChunk(String raw) {
+        return raw.replace("<think>", "").replace("</think>", "")
+                  .replace("<thought>", "").replace("</thought>", "")
+                  .replace("<tool_call>", "").replace("</tool_call>", "")
+                  .replace("<|im_start|>", "").replace("<|im_end|>", "");
+    }
+
+    /** Removes the half-streamed raw text once the turn is parsed into a real message. */
+    private void dropStreamItem() {
+        if (streamPos >= 0) {
+            chatAdapter.removeItem(streamPos);
+            streamPos = -1;
+        }
     }
 
     private void showOrUpdateStatus(String status) {

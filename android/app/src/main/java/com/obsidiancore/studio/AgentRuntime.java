@@ -14,6 +14,7 @@ final class AgentRuntime {
         void onStreamToken(String token);
         void onCodeMessage(String title, String lang, String code);
         void onBlocked(String toolName, String reason);
+        void onThought(String thought);
         void onAssistantMessage(String message);
         void onError(String error);
         void onRepoChanged();
@@ -217,6 +218,9 @@ final class AgentRuntime {
             }
 
             ParsedTurn parsed = parseResponse(raw);
+            if (!parsed.thought.isEmpty()) {
+                listener.onThought(parsed.thought);
+            }
             if (parsed.toolName != null) {
                 history.add(new ChatMessage("assistant", raw));
                 JSONObject args = parsed.toolArgs != null ? parsed.toolArgs : new JSONObject();

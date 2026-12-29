@@ -31,6 +31,7 @@ final class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.Holder> {
         ASSISTANT,
         CODE_MESSAGE,
         STATUS,
+        THOUGHT,
         BLOCKED,
         ERROR
     }
@@ -164,6 +165,20 @@ final class ChatAdapter extends RecyclerView.Adapter<ChatAdapter.Holder> {
 
         if (it.type == ItemType.CODE_MESSAGE) {
             h.card.addView(buildCodeBlockView(ctx, dp, it.lang.isEmpty() ? "code" : it.lang, it.body));
+            return;
+        }
+
+        if (it.type == ItemType.THOUGHT) {
+            h.wrap.setGravity(Gravity.START);
+            h.card.setPadding((int) (10 * dp), (int) (4 * dp), (int) (10 * dp), (int) (4 * dp));
+            h.card.setBackground(null);
+            TextView tv = new TextView(ctx);
+            tv.setText(it.body);
+            tv.setTextSize(12f);
+            tv.setTextColor(0xFF7FA6C8);
+            tv.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC));
+            tv.setTextIsSelectable(true);
+            h.card.addView(tv);
             return;
         }
 
