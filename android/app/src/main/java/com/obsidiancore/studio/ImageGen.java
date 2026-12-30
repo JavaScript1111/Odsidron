@@ -131,6 +131,27 @@ final class ImageGen {
         return "4K";
     }
 
+    static final int LOCAL_MIN_DIM = 256;
+    static final int LOCAL_MAX_DIM = 1024;
+    static final int LOCAL_DIM_STEP = 64;
+
+    /**
+     * Local diffusion models decode the latent back to pixels three times, so both edges must be
+     * a multiple of 64 and inside 256..1024 - anything else comes back cropped or fails to load.
+     */
+    static int clampLocalDimension(int value) {
+        int v = Math.max(LOCAL_MIN_DIM, Math.min(LOCAL_MAX_DIM, value));
+        int snapped = Math.round(v / (float) LOCAL_DIM_STEP) * LOCAL_DIM_STEP;
+        if (snapped < LOCAL_MIN_DIM) snapped = LOCAL_MIN_DIM;
+        if (snapped > LOCAL_MAX_DIM) snapped = LOCAL_MAX_DIM;
+        return snapped;
+    }
+
+    static boolean isLocalSizeValid(int w, int h) {
+        return w >= LOCAL_MIN_DIM && w <= LOCAL_MAX_DIM && h >= LOCAL_MIN_DIM && h <= LOCAL_MAX_DIM
+                && w % LOCAL_DIM_STEP == 0 && h % LOCAL_DIM_STEP == 0;
+    }
+
     static String sizeString(int w, int h) {
         return w + "x" + h;
     }

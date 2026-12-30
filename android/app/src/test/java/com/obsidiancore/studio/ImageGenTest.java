@@ -75,6 +75,22 @@ public class ImageGenTest {
     }
 
     @Test
+    public void localSizesFollowThe64PixelGrid() {
+        assertEquals(256, ImageGen.clampLocalDimension(10));
+        assertEquals(1024, ImageGen.clampLocalDimension(4000));
+        assertEquals(512, ImageGen.clampLocalDimension(500));
+        assertEquals(0, ImageGen.clampLocalDimension(777) % ImageGen.LOCAL_DIM_STEP);
+
+        assertTrue(ImageGen.isLocalSizeValid(512, 512));
+        assertTrue(ImageGen.isLocalSizeValid(768, 512));
+        assertFalse(ImageGen.isLocalSizeValid(500, 512));
+        assertFalse(ImageGen.isLocalSizeValid(128, 128));
+        assertFalse(ImageGen.isLocalSizeValid(2048, 2048));
+        assertTrue(ImageGen.isLocalSizeValid(
+                ImageGen.clampLocalDimension(1000), ImageGen.clampLocalDimension(700)));
+    }
+
+    @Test
     public void pollinationsUrlCarriesPromptModelAndSize() {
         String url = ImageGen.pollinationsUrl("a red panda", "sana", 768, 512, 42);
         assertTrue(url.startsWith("https://image.pollinations.ai/prompt/"));

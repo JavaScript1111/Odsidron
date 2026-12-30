@@ -39,6 +39,7 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
+import com.obsidiancore.sd.SdEngine;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -65,15 +66,25 @@ public class MainActivity extends AppCompatActivity {
     private TextView headerTitleText;
 
     // Images tab
-    private Button imageBackendFreeBtn, imageBackendOrBtn, imageGenerateBtn;
+    private Button imageBackendFreeBtn, imageBackendOrBtn, imageBackendLocalBtn, imageGenerateBtn;
     private EditText imagePromptInput, imageKeyInput, imageSizeInput;
     private TextView imageSizeText, imageStatusText, imageModelText;
+    private TextView imageLocalModelText, imageLocalStatusText;
     private ImageView imagePreview;
-    private LinearLayout imageModelsBox, imageKeyBox;
-    private boolean imageUseOpenRouter;
+    private LinearLayout imageModelsBox, imageKeyBox, imageCloudBox, imageLocalBox;
+    private LinearLayout imageLocalModelsBox, imageLocalDownloadBox;
+    private ProgressBar imageLocalProgress;
+    private Button imageLocalStepsBtn, imageLocalCfgBtn, imageLocalCancelBtn;
+    private String imageBackend = "free";
     private boolean imageExactPixels;
     private int imageW = 1024, imageH = 1024;
+    private int imageLocalSteps = 20;
+    private float imageLocalCfg = 7.0f;
     private String imageModelFree = "", imageModelOr = "";
+    private String imageLocalModelPath = "", loadedImageModelPath = "";
+    private boolean imageLocalDownloading;
+    private final AtomicBoolean imageLocalCancel = new AtomicBoolean(false);
+    private final ExecutorService sdExec = Executors.newSingleThreadExecutor();
     private byte[] lastImageBytes;
 
     // Chat tab
@@ -182,6 +193,8 @@ public class MainActivity extends AppCompatActivity {
         downloadCancel.set(true);
         netExec.shutdownNow();
         aiExec.shutdownNow();
+        sdExec.shutdownNow();
+        SdEngine.unload();
         super.onDestroy();
     }
 
@@ -526,25 +539,34 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < navButtons.length; i++) {
             setFlatFill(navButtons[i], i == idx ? 0xFF4A4A4A : 0xFF242424);
         }
-        if (idx == 1 && imageModelsBox != null && imageModelsBox.getChildCount() == 0) refreshImageModels();
+        if (idx == 1) {
+            if ("local".equals(imageBackend)) {
+                refreshLocalImageModels();
+            } else if (imageModelsBox != null && imageModelsBox.getChildCount() == 0) {
+                refreshImageModels();
+            }
+        }
         if (idx == 2) refreshRepoChangesUi();
         if (idx == 3) refreshLocalModelsList();
         if (idx == 4) refreshEngineProjects();
     }
 
     // -------------------------------------------------------------------------
-    // Images tab: text -> picture with a model and a resolution of your choice
+    // Images tab: text -> picture, either in the cloud or fully on the device
     // -------------------------------------------------------------------------
     private static final String[] IMAGE_CACHE_FREE = {"image_models_free", "image_model_free"};
     private static final String[] IMAGE_CACHE_OR = {"image_models_or", "image_model_or"};
 
     private View buildImagesTab() {
-        imageUseOpenRouter = "openrouter".equals(prefs.getString("image_backend", "free"));
+        imageBackend = prefs.getString("image_backend", "free");
         imageExactPixels = prefs.getBoolean("image_exact_pixels", false);
         imageW = ImageGen.clampDimension(prefs.getInt("image_w", 1024));
         imageH = ImageGen.clampDimension(prefs.getInt("image_h", 1024));
         imageModelFree = prefs.getString("image_model_free", "");
         imageModelOr = prefs.getString("image_model_or", "");
+        imageLocalModelPath = prefs.getString("image_local_model", "");
+        imageLocalSteps = prefs.getInt("image_local_steps", 20);
+        imageLocalCfg = prefs.getFloat("image_local_cfg", 7.0f);
 
         ScrollView sv = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
@@ -552,17 +574,22 @@ public class MainActivity extends AppCompatActivity {
         box.setPadding(dpInt(12), dpInt(12), dpInt(12), dpInt(16));
 
         box.addView(sectionTitle("Image generation"));
-        box.addView(infoText("Free backend needs no key. OpenRouter uses your own key and its own image models."));
+        box.addView(infoText("Local runs on this device (no key, slow but private). "
+                + "Free needs no key. OpenRouter uses your own key."));
 
         LinearLayout backendRow = new LinearLayout(this);
         backendRow.setOrientation(LinearLayout.HORIZONTAL);
-        imageBackendFreeBtn = smallBtn("Free (no key)", v -> setImageBackend(false));
-        imageBackendOrBtn = smallBtn("OpenRouter", v -> setImageBackend(true));
+        imageBackendLocalBtn = smallBtn("Local", v -> setImageBackend("local"));
+        imageBackendFreeBtn = smallBtn("Free (no key)", v -> setImageBackend("free"));
+        imageBackendOrBtn = smallBtn("OpenRouter", v -> setImageBackend("openrouter"));
+        backendRow.addView(imageBackendLocalBtn);
+        backendRow.addView(spaceW(6));
         backendRow.addView(imageBackendFreeBtn);
         backendRow.addView(spaceW(6));
         backendRow.addView(imageBackendOrBtn);
         box.addView(backendRow);
 
+        // ---- OpenRouter key -------------------------------------------------
         imageKeyBox = new LinearLayout(this);
         imageKeyBox.setOrientation(LinearLayout.VERTICAL);
         imageKeyInput = styledEdit("OpenRouter key (sk-or-...)");
@@ -581,17 +608,19 @@ public class MainActivity extends AppCompatActivity {
         imageKeyBox.addView(keyRow);
         box.addView(imageKeyBox);
 
-        box.addView(sectionTitle("Model for images"));
+        // ---- cloud model picker (free / openrouter) --------------------------
+        imageCloudBox = new LinearLayout(this);
+        imageCloudBox.setOrientation(LinearLayout.VERTICAL);
+        imageCloudBox.addView(sectionTitle("Model for images"));
         imageModelText = infoText("");
-        box.addView(imageModelText);
+        imageCloudBox.addView(imageModelText);
         HorizontalScrollView modelScroll = new HorizontalScrollView(this);
         modelScroll.setHorizontalScrollBarEnabled(false);
         imageModelsBox = new LinearLayout(this);
         imageModelsBox.setOrientation(LinearLayout.HORIZONTAL);
         imageModelsBox.setPadding(0, dpInt(4), 0, dpInt(4));
         modelScroll.addView(imageModelsBox);
-        box.addView(modelScroll);
-
+        imageCloudBox.addView(modelScroll);
         LinearLayout modelRow = new LinearLayout(this);
         modelRow.setOrientation(LinearLayout.HORIZONTAL);
         modelRow.addView(smallBtn("Refresh", v -> refreshImageModels()));
@@ -599,8 +628,57 @@ public class MainActivity extends AppCompatActivity {
         modelRow.addView(smallBtn("Other id...", v -> showImageModelDialog()));
         modelRow.addView(spaceW(6));
         modelRow.addView(smallBtn("Exact px", v -> toggleExactPixels()));
-        box.addView(modelRow);
+        imageCloudBox.addView(modelRow);
+        box.addView(imageCloudBox);
 
+        // ---- local models ----------------------------------------------------
+        imageLocalBox = new LinearLayout(this);
+        imageLocalBox.setOrientation(LinearLayout.VERTICAL);
+        imageLocalBox.addView(sectionTitle("Local image models"));
+        imageLocalModelText = infoText("");
+        imageLocalBox.addView(imageLocalModelText);
+
+        imageLocalModelsBox = new LinearLayout(this);
+        imageLocalModelsBox.setOrientation(LinearLayout.VERTICAL);
+        imageLocalBox.addView(imageLocalModelsBox);
+
+        imageLocalDownloadBox = new LinearLayout(this);
+        imageLocalDownloadBox.setOrientation(LinearLayout.VERTICAL);
+        imageLocalBox.addView(imageLocalDownloadBox);
+
+        imageLocalProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        imageLocalProgress.setMax(100);
+        imageLocalProgress.setVisibility(View.GONE);
+        imageLocalBox.addView(imageLocalProgress);
+
+        LinearLayout localStatusRow = new LinearLayout(this);
+        localStatusRow.setOrientation(LinearLayout.HORIZONTAL);
+        localStatusRow.setGravity(Gravity.CENTER_VERTICAL);
+        imageLocalStatusText = infoText("");
+        imageLocalStatusText.setVisibility(View.GONE);
+        Button localCancelBtn = smallBtn("Cancel", v -> imageLocalCancel.set(true));
+        localCancelBtn.setVisibility(View.GONE);
+        imageLocalCancelBtn = localCancelBtn;
+        localStatusRow.addView(imageLocalStatusText,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        localStatusRow.addView(localCancelBtn);
+        imageLocalBox.addView(localStatusRow);
+
+        LinearLayout localParamRow = new LinearLayout(this);
+        localParamRow.setOrientation(LinearLayout.HORIZONTAL);
+        localParamRow.setPadding(0, dpInt(6), 0, dpInt(2));
+        imageLocalStepsBtn = smallBtn("Steps: " + imageLocalSteps, v -> cycleLocalSteps());
+        imageLocalCfgBtn = smallBtn(String.format(Locale.US, "CFG: %.1f", imageLocalCfg),
+                v -> cycleLocalCfg());
+        localParamRow.addView(imageLocalStepsBtn);
+        localParamRow.addView(spaceW(6));
+        localParamRow.addView(imageLocalCfgBtn);
+        localParamRow.addView(spaceW(6));
+        localParamRow.addView(smallBtn("Unload", v -> unloadLocalImageModel()));
+        imageLocalBox.addView(localParamRow);
+        box.addView(imageLocalBox);
+
+        // ---- resolution ------------------------------------------------------
         box.addView(sectionTitle("Resolution"));
         imageSizeText = infoText("");
         box.addView(imageSizeText);
@@ -612,8 +690,7 @@ public class MainActivity extends AppCompatActivity {
         for (int[] preset : ImageGen.PRESETS) {
             final int pw = preset[0];
             final int ph = preset[1];
-            Button chip = smallBtn(pw + "x" + ph, v -> applyImageSize(pw, ph));
-            sizeRow.addView(chip);
+            sizeRow.addView(smallBtn(pw + "x" + ph, v -> applyImageSize(pw, ph)));
             sizeRow.addView(spaceW(6));
         }
         sizeScroll.addView(sizeRow);
@@ -634,8 +711,11 @@ public class MainActivity extends AppCompatActivity {
         }));
         sizeApplyRow.addView(spaceW(6));
         sizeApplyRow.addView(smallBtn("Square 1024", v -> applyImageSize(1024, 1024)));
+        sizeApplyRow.addView(spaceW(6));
+        sizeApplyRow.addView(smallBtn("Square 512", v -> applyImageSize(512, 512)));
         box.addView(sizeApplyRow);
 
+        // ---- prompt ----------------------------------------------------------
         box.addView(sectionTitle("Prompt"));
         imagePromptInput = styledEdit("a red panda astronaut, studio lighting");
         imagePromptInput.setGravity(Gravity.TOP);
@@ -678,41 +758,54 @@ public class MainActivity extends AppCompatActivity {
 
         applyImageBackendUi();
         renderImageModelChips(cachedImageModels());
+        refreshLocalImageModels();
         updateImageSizeLabel();
         setImageBusy(false, "");
         return sv;
     }
 
-    private void setImageBackend(boolean openRouter) {
-        imageUseOpenRouter = openRouter;
-        prefs.edit().putString("image_backend", openRouter ? "openrouter" : "free").apply();
+    private void setImageBackend(String backend) {
+        imageBackend = backend;
+        prefs.edit().putString("image_backend", backend).apply();
         applyImageBackendUi();
-        renderImageModelChips(cachedImageModels());
-        refreshImageModels();
+        if ("local".equals(backend)) {
+            refreshLocalImageModels();
+        } else {
+            renderImageModelChips(cachedImageModels());
+            refreshImageModels();
+        }
+    }
+
+    private boolean isCloudBackend() {
+        return !"local".equals(imageBackend);
     }
 
     private void applyImageBackendUi() {
-        if (imageBackendFreeBtn != null) {
-            setFlatFill(imageBackendFreeBtn, imageUseOpenRouter ? 0xFF242424 : 0xFF3B82F6);
-            setFlatFill(imageBackendOrBtn, imageUseOpenRouter ? 0xFF3B82F6 : 0xFF242424);
-        }
-        if (imageKeyBox != null) {
-            imageKeyBox.setVisibility(imageUseOpenRouter ? View.VISIBLE : View.GONE);
-        }
+        boolean local = "local".equals(imageBackend);
+        boolean openRouter = "openrouter".equals(imageBackend);
+        setFlatFill(imageBackendLocalBtn, local ? 0xFF3B82F6 : 0xFF242424);
+        setFlatFill(imageBackendFreeBtn, "free".equals(imageBackend) ? 0xFF3B82F6 : 0xFF242424);
+        setFlatFill(imageBackendOrBtn, openRouter ? 0xFF3B82F6 : 0xFF242424);
+        if (imageKeyBox != null) imageKeyBox.setVisibility(openRouter ? View.VISIBLE : View.GONE);
+        if (imageCloudBox != null) imageCloudBox.setVisibility(local ? View.GONE : View.VISIBLE);
+        if (imageLocalBox != null) imageLocalBox.setVisibility(local ? View.VISIBLE : View.GONE);
         updateImageModelLabel();
+        updateImageSizeLabel();
     }
 
+    // ---- cloud model picker ------------------------------------------------
+
     private String currentImageModel() {
-        return imageUseOpenRouter ? imageModelOr : imageModelFree;
+        return "openrouter".equals(imageBackend) ? imageModelOr : imageModelFree;
     }
 
     private String imageCacheKey(int which) {
-        return imageUseOpenRouter ? IMAGE_CACHE_OR[which] : IMAGE_CACHE_FREE[which];
+        return "openrouter".equals(imageBackend) ? IMAGE_CACHE_OR[which] : IMAGE_CACHE_FREE[which];
     }
 
     private List<ImageGen.ModelOption> cachedImageModels() {
         List<ImageGen.ModelOption> list = ImageGen.modelsFromJson(prefs.getString(imageCacheKey(0), ""));
-        if (list.isEmpty() && !imageUseOpenRouter) {
+        if (list.isEmpty() && !"openrouter".equals(imageBackend)) {
             list = ImageGen.fallbackPollinationsModels();
         }
         return list;
@@ -723,8 +816,7 @@ public class MainActivity extends AppCompatActivity {
         imageModelsBox.removeAllViews();
         String selected = currentImageModel();
         if (models.isEmpty()) {
-            TextView hint = infoText("No models cached yet - press Refresh or use \"Other id...\"");
-            imageModelsBox.addView(hint);
+            imageModelsBox.addView(infoText("No models cached yet - press Refresh or use \"Other id...\""));
             updateImageModelLabel();
             return;
         }
@@ -744,7 +836,7 @@ public class MainActivity extends AppCompatActivity {
     private void selectImageModel(String id) {
         if (id == null) return;
         String trimmed = id.trim();
-        if (imageUseOpenRouter) {
+        if ("openrouter".equals(imageBackend)) {
             imageModelOr = trimmed;
             prefs.edit().putString(IMAGE_CACHE_OR[1], trimmed).apply();
         } else {
@@ -756,10 +848,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateImageModelLabel() {
         if (imageModelText == null) return;
+        if (!isCloudBackend()) {
+            imageModelText.setText("");
+            return;
+        }
         String model = currentImageModel();
         imageModelText.setText(model.isEmpty()
                 ? "No image model selected"
-                : (imageUseOpenRouter ? "OpenRouter · " : "Free · ") + model
+                : ("openrouter".equals(imageBackend) ? "OpenRouter · " : "Free · ") + model
                     + (imageExactPixels ? " · exact pixels" : ""));
     }
 
@@ -785,7 +881,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refreshImageModels() {
-        final boolean openRouter = imageUseOpenRouter;
+        final boolean openRouter = "openrouter".equals(imageBackend);
+        if (!isCloudBackend()) return;
         final String apiKey = prefs.getString("openrouter_key", "").trim();
         if (openRouter && apiKey.isEmpty()) {
             if (imageModelText != null) imageModelText.setText("Add an OpenRouter key to load its image models");
@@ -813,7 +910,7 @@ public class MainActivity extends AppCompatActivity {
                 prefs.edit().putString(cacheKey, ImageGen.modelsToJson(fetched)).apply();
             }
             runOnUiThread(() -> {
-                if (openRouter != imageUseOpenRouter) return;
+                if (openRouter != "openrouter".equals(imageBackend)) return;
                 if (!fetched.isEmpty()) renderImageModelChips(fetched);
                 if (imageModelText == null) return;
                 if (failure != null && fetched.isEmpty()) {
@@ -827,9 +924,275 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    // ---- local image models ------------------------------------------------
+
+    private void refreshLocalImageModels() {
+        if (imageLocalModelsBox == null) return;
+        imageLocalModelsBox.removeAllViews();
+        imageLocalDownloadBox.removeAllViews();
+
+        List<File> installed = SdModels.installed(this);
+        if (installed.isEmpty()) {
+            imageLocalModelsBox.addView(infoText("Nothing downloaded yet - pick a model below."));
+            imageLocalModelPath = "";
+        }
+        for (File file : installed) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            boolean selected = file.getAbsolutePath().equals(imageLocalModelPath);
+            Button pick = smallBtn(file.getName() + "  (" + SdModels.humanSize(file.length()) + ")",
+                    v -> selectLocalImageModel(file));
+            pick.setTextSize(11.5f);
+            setFlatFill(pick, selected ? 0xFF3B82F6 : 0xFF242424);
+            row.addView(pick, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(spaceW(6));
+            row.addView(smallBtn("Delete", v -> deleteLocalImageModel(file)));
+            imageLocalModelsBox.addView(row);
+            imageLocalModelsBox.addView(spaceH(4));
+        }
+
+        TextView dlTitle = sectionTitle("Download a model");
+        imageLocalDownloadBox.addView(dlTitle);
+        boolean anyMissing = false;
+        for (SdModels.ImageModel model : SdModels.CATALOG) {
+            if (SdModels.isInstalled(this, model)) continue;
+            anyMissing = true;
+            Button dl = smallBtn("Download " + model.title + "  (" + SdModels.humanSize(model.bytes) + ")",
+                    v -> startLocalImageModelDownload(model));
+            dl.setTextSize(11.5f);
+            imageLocalDownloadBox.addView(dl);
+            imageLocalDownloadBox.addView(infoText(model.subtitle));
+            imageLocalDownloadBox.addView(spaceH(4));
+        }
+        if (!anyMissing) {
+            imageLocalDownloadBox.addView(infoText("All catalogue models are downloaded."));
+        }
+
+        if (!imageLocalModelPath.isEmpty() && !new File(imageLocalModelPath).isFile()) {
+            imageLocalModelPath = "";
+            prefs.edit().putString("image_local_model", "").apply();
+        }
+        if (imageLocalModelPath.isEmpty() && !installed.isEmpty()) {
+            selectLocalImageModel(installed.get(0));
+            return;
+        }
+        updateLocalModelLabel();
+    }
+
+    private void updateLocalModelLabel() {
+        if (imageLocalModelText == null) return;
+        if (imageLocalModelPath.isEmpty()) {
+            imageLocalModelText.setText("No local image model selected");
+            return;
+        }
+        File file = new File(imageLocalModelPath);
+        String name = file.getName();
+        String state = file.getAbsolutePath().equals(loadedImageModelPath) ? "loaded" : "selected";
+        imageLocalModelText.setText(name + "  ·  " + state
+                + "  ·  " + imageLocalSteps + " steps  ·  CFG "
+                + String.format(Locale.US, "%.1f", imageLocalCfg));
+    }
+
+    private void selectLocalImageModel(File file) {
+        if (file == null) return;
+        imageLocalModelPath = file.getAbsolutePath();
+        prefs.edit().putString("image_local_model", imageLocalModelPath).apply();
+        for (SdModels.ImageModel model : SdModels.CATALOG) {
+            if (model.filename.equals(file.getName())) {
+                imageLocalSteps = model.steps;
+                imageLocalCfg = model.cfg;
+                prefs.edit()
+                    .putInt("image_local_steps", imageLocalSteps)
+                    .putFloat("image_local_cfg", imageLocalCfg)
+                    .apply();
+                break;
+            }
+        }
+        updateLocalParamButtons();
+        refreshLocalImageModelsUiOnly();
+        updateLocalModelLabel();
+    }
+
+    private void refreshLocalImageModelsUiOnly() {
+        if (imageLocalModelsBox == null) return;
+        for (int i = 0; i < imageLocalModelsBox.getChildCount(); i++) {
+            View child = imageLocalModelsBox.getChildAt(i);
+            if (!(child instanceof LinearLayout)) continue;
+            LinearLayout row = (LinearLayout) child;
+            if (row.getChildCount() == 0) continue;
+            View first = row.getChildAt(0);
+            if (!(first instanceof Button)) continue;
+            Button pick = (Button) first;
+            boolean selected = pick.getText().toString().startsWith(new File(imageLocalModelPath).getName());
+            setFlatFill(pick, selected ? 0xFF3B82F6 : 0xFF242424);
+        }
+    }
+
+    private void startLocalImageModelDownload(SdModels.ImageModel model) {
+        if (imageLocalDownloading) {
+            toast("A download is already running");
+            return;
+        }
+        imageLocalDownloading = true;
+        imageLocalCancel.set(false);
+        imageLocalProgress.setVisibility(View.VISIBLE);
+        imageLocalProgress.setProgress(0);
+        imageLocalStatusText.setVisibility(View.VISIBLE);
+        imageLocalStatusText.setText("Starting " + model.filename + "...");
+        imageLocalCancelBtn.setVisibility(View.VISIBLE);
+        netExec.execute(() -> {
+            try {
+                SdModels.download(this, model, imageLocalCancel, (done, total, text) ->
+                    runOnUiThread(() -> {
+                        imageLocalStatusText.setText(text);
+                        if (total > 0) {
+                            imageLocalProgress.setProgress((int) Math.min(100, done * 100 / total));
+                        }
+                    }));
+                runOnUiThread(() -> {
+                    finishLocalDownload();
+                    imageLocalStatusText.setText("Downloaded " + model.filename);
+                    toast("Model downloaded");
+                    refreshLocalImageModels();
+                });
+            } catch (Exception e) {
+                final String message = e.getMessage() == null ? e.toString() : e.getMessage();
+                runOnUiThread(() -> {
+                    finishLocalDownload();
+                    imageLocalStatusText.setText("Download failed: " + message);
+                });
+            }
+        });
+    }
+
+    private void finishLocalDownload() {
+        imageLocalDownloading = false;
+        imageLocalProgress.setVisibility(View.GONE);
+        imageLocalCancelBtn.setVisibility(View.GONE);
+    }
+
+    private void deleteLocalImageModel(File file) {
+        if (file == null) return;
+        new AlertDialog.Builder(this)
+            .setTitle("Delete " + file.getName() + "?")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить", (dialog, which) -> {
+                if (file.getAbsolutePath().equals(loadedImageModelPath)) {
+                    SdEngine.unload();
+                    loadedImageModelPath = "";
+                }
+                file.delete();
+                refreshLocalImageModels();
+            })
+            .show();
+    }
+
+    private void updateLocalParamButtons() {
+        if (imageLocalStepsBtn != null) imageLocalStepsBtn.setText("Steps: " + imageLocalSteps);
+        if (imageLocalCfgBtn != null) {
+            imageLocalCfgBtn.setText(String.format(Locale.US, "CFG: %.1f", imageLocalCfg));
+        }
+        updateLocalModelLabel();
+    }
+
+    private void cycleLocalSteps() {
+        int[] values = {4, 8, 12, 20, 28};
+        int next = values[0];
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] == imageLocalSteps) {
+                next = values[(i + 1) % values.length];
+                break;
+            }
+        }
+        imageLocalSteps = next;
+        prefs.edit().putInt("image_local_steps", imageLocalSteps).apply();
+        updateLocalParamButtons();
+    }
+
+    private void cycleLocalCfg() {
+        float[] values = {1.0f, 3.5f, 5.0f, 7.0f, 9.0f};
+        float next = values[0];
+        for (int i = 0; i < values.length; i++) {
+            if (Math.abs(values[i] - imageLocalCfg) < 0.01f) {
+                next = values[(i + 1) % values.length];
+                break;
+            }
+        }
+        imageLocalCfg = next;
+        prefs.edit().putFloat("image_local_cfg", imageLocalCfg).apply();
+        updateLocalParamButtons();
+    }
+
+    private void unloadLocalImageModel() {
+        SdEngine.unload();
+        loadedImageModelPath = "";
+        updateLocalModelLabel();
+        toast("Local image model unloaded from RAM");
+    }
+
+    private void generateLocalImage(String prompt) {
+        if (!SdEngine.isAvailable()) {
+            toast("Local image engine is not available in this build");
+            return;
+        }
+        if (imageLocalModelPath.isEmpty() || !new File(imageLocalModelPath).isFile()) {
+            toast("Download and select a local image model first");
+            return;
+        }
+        final String path = imageLocalModelPath;
+        final int w = ImageGen.clampLocalDimension(imageW);
+        final int h = ImageGen.clampLocalDimension(imageH);
+        final int steps = imageLocalSteps;
+        final float cfg = imageLocalCfg;
+        final long seed = System.currentTimeMillis() % 1_000_000_000L;
+        final String negative = prefs.getString("image_negative", "");
+        final boolean needLoad = !SdEngine.hasModel() || !path.equals(loadedImageModelPath);
+        setImageBusy(true, needLoad ? "Loading model..." : "Sampling...");
+        final long started = System.currentTimeMillis();
+        sdExec.execute(() -> {
+            try {
+                if (needLoad) {
+                    String result = SdEngine.loadModel(path, nThreads, (step, total, seconds) ->
+                        runOnUiThread(() -> setImageBusy(true, "Step " + step + "/" + total)));
+                    if (result == null || !result.startsWith("OK")) {
+                        throw new IOException(result == null ? "Model load failed" : result);
+                    }
+                    loadedImageModelPath = path;
+                    runOnUiThread(this::updateLocalModelLabel);
+                }
+                runOnUiThread(() -> setImageBusy(true, "Sampling " + steps + " steps..."));
+                int[] pixels = SdEngine.generate(prompt, negative, w, h, steps, cfg, seed, "euler_a");
+                if (pixels == null || pixels.length < 3) {
+                    throw new IOException("The engine returned no picture");
+                }
+                final int outW = pixels[0];
+                final int outH = pixels[1];
+                final int[] colors = new int[outW * outH];
+                System.arraycopy(pixels, 2, colors, 0, colors.length);
+                final Bitmap bitmap = Bitmap.createBitmap(colors, outW, outH, Bitmap.Config.ARGB_8888);
+                java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, buffer);
+                final byte[] bytes = buffer.toByteArray();
+                final long tookMs = System.currentTimeMillis() - started;
+                runOnUiThread(() -> {
+                    lastImageBytes = bytes;
+                    if (imagePreview != null) imagePreview.setImageBitmap(bitmap);
+                    setImageBusy(false, String.format(Locale.US, "%d x %d · %.1fs · %d KB · local",
+                            outW, outH, tookMs / 1000.0, bytes.length / 1024));
+                });
+            } catch (Exception e) {
+                final String message = e.getMessage() == null ? e.toString() : e.getMessage();
+                runOnUiThread(() -> setImageBusy(false, "Failed: " + message));
+            }
+        });
+    }
+
+    // ---- shared ------------------------------------------------------------
+
     private void applyImageSize(int w, int h) {
-        imageW = ImageGen.clampDimension(w);
-        imageH = ImageGen.clampDimension(h);
+        imageW = "local".equals(imageBackend) ? ImageGen.clampLocalDimension(w) : ImageGen.clampDimension(w);
+        imageH = "local".equals(imageBackend) ? ImageGen.clampLocalDimension(h) : ImageGen.clampDimension(h);
         prefs.edit().putInt("image_w", imageW).putInt("image_h", imageH).apply();
         if (imageSizeInput != null) imageSizeInput.setText(ImageGen.sizeString(imageW, imageH));
         updateImageSizeLabel();
@@ -837,8 +1200,15 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateImageSizeLabel() {
         if (imageSizeText == null) return;
-        imageSizeText.setText(ImageGen.pixelsLabel(imageW, imageH)
-                + " · " + ImageGen.resolutionTierFor(imageW, imageH) + " tier");
+        if ("local".equals(imageBackend)) {
+            int lw = ImageGen.clampLocalDimension(imageW);
+            int lh = ImageGen.clampLocalDimension(imageH);
+            imageSizeText.setText(ImageGen.pixelsLabel(lw, lh)
+                    + " · local grid 64 px (256-1024)");
+        } else {
+            imageSizeText.setText(ImageGen.pixelsLabel(imageW, imageH)
+                    + " · " + ImageGen.resolutionTierFor(imageW, imageH) + " tier");
+        }
     }
 
     private void setImageBusy(boolean busy, String status) {
@@ -856,8 +1226,13 @@ public class MainActivity extends AppCompatActivity {
             toast(problem);
             return;
         }
+        if ("local".equals(imageBackend)) {
+            generateLocalImage(prompt);
+            return;
+        }
+        final boolean openRouter = "openrouter".equals(imageBackend);
         final String apiKey;
-        if (imageUseOpenRouter) {
+        if (openRouter) {
             apiKey = imageKeyInput == null ? "" : imageKeyInput.getText().toString().trim();
             if (apiKey.isEmpty()) {
                 toast("Add your OpenRouter key first");
@@ -872,7 +1247,6 @@ public class MainActivity extends AppCompatActivity {
             apiKey = "";
             if (currentImageModel().isEmpty()) selectImageModel("sana");
         }
-        final boolean openRouter = imageUseOpenRouter;
         final String model = currentImageModel();
         final int w = imageW;
         final int h = imageH;
