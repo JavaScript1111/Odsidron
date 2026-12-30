@@ -8,7 +8,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -37,7 +39,6 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
-import com.google.android.material.button.MaterialButton;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -261,12 +262,9 @@ public class MainActivity extends AppCompatActivity {
         String[] titles = {"Chat", "Images", "Workspace", "Models", "Engine"};
         for (int i = 0; i < titles.length; i++) {
             final int idx = i;
-            Button b = new MaterialButton(this);
-            b.setText(titles[i]);
-            b.setAllCaps(false);
             // five tabs must fit one row on a phone
-            b.setTextSize(titles.length > 4 ? 11.5f : 12.5f);
-            b.setTextColor(Color.WHITE);
+            Button b = flatButton(titles[i], 0xFF242424,
+                    titles.length > 4 ? 11.5f : 12.5f, v -> switchTab(idx));
             b.setPadding(dpInt(4), dpInt(6), dpInt(4), dpInt(6));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dpInt(40), 1f);
             lp.setMargins(dpInt(3), 0, dpInt(3), 0);
@@ -526,7 +524,7 @@ public class MainActivity extends AppCompatActivity {
     private void switchTab(int idx) {
         flipper.setDisplayedChild(idx);
         for (int i = 0; i < navButtons.length; i++) {
-            navButtons[i].setBackgroundColor(i == idx ? 0xFF4A4A4A : 0xFF242424);
+            setFlatFill(navButtons[i], i == idx ? 0xFF4A4A4A : 0xFF242424);
         }
         if (idx == 1 && imageModelsBox != null && imageModelsBox.getChildCount() == 0) refreshImageModels();
         if (idx == 2) refreshRepoChangesUi();
@@ -695,8 +693,8 @@ public class MainActivity extends AppCompatActivity {
 
     private void applyImageBackendUi() {
         if (imageBackendFreeBtn != null) {
-            imageBackendFreeBtn.setBackgroundColor(imageUseOpenRouter ? 0xFF242424 : 0xFF3B82F6);
-            imageBackendOrBtn.setBackgroundColor(imageUseOpenRouter ? 0xFF3B82F6 : 0xFF242424);
+            setFlatFill(imageBackendFreeBtn, imageUseOpenRouter ? 0xFF242424 : 0xFF3B82F6);
+            setFlatFill(imageBackendOrBtn, imageUseOpenRouter ? 0xFF3B82F6 : 0xFF242424);
         }
         if (imageKeyBox != null) {
             imageKeyBox.setVisibility(imageUseOpenRouter ? View.VISIBLE : View.GONE);
@@ -736,7 +734,7 @@ public class MainActivity extends AppCompatActivity {
             shown++;
             Button chip = smallBtn(model.label(), v -> selectImageModel(model.id));
             chip.setTextSize(11.5f);
-            chip.setBackgroundColor(model.id.equals(selected) ? 0xFF3B82F6 : 0xFF242424);
+            setFlatFill(chip, model.id.equals(selected) ? 0xFF3B82F6 : 0xFF242424);
             imageModelsBox.addView(chip);
             imageModelsBox.addView(spaceW(6));
         }
@@ -1558,27 +1556,68 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private Button primaryBtn(String label, View.OnClickListener l) {
-        MaterialButton b = new MaterialButton(this);
+        return flatButton(label, 0xFF4A4A4A, 12.5f, l);
+    }
+
+    private Button smallBtn(String label, View.OnClickListener l) {
+        Button b = flatButton(label, 0xFF2E2E2E, 12f, l);
+        b.setPadding(dpInt(10), dpInt(4), dpInt(10), dpInt(4));
+        return b;
+    }
+
+    /** Flat solid fill with rounded corners; the drawable name is legacy, no gradient is set. */
+    private GradientDrawable flatFill(int argb) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setShape(GradientDrawable.RECTANGLE);
+        gd.setColor(argb);
+        gd.setCornerRadius(dp(8));
+        return gd;
+    }
+
+    private static int darken(int argb, float factor) {
+        int a = (argb >>> 24) & 0xFF;
+        int r = Math.round(((argb >> 16) & 0xFF) * factor);
+        int g = Math.round(((argb >> 8) & 0xFF) * factor);
+        int b = Math.round((argb & 0xFF) * factor);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    private static int withAlpha(int argb, float alpha) {
+        int a = Math.round(255f * alpha);
+        return (a << 24) | (argb & 0x00FFFFFF);
+    }
+
+    /** normal / pressed / disabled states, all solid colours - no gradient, no elevation overlay. */
+    private Drawable flatButtonBackground(int argb) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_pressed}, flatFill(darken(argb, 0.82f)));
+        states.addState(new int[]{android.R.attr.state_enabled}, flatFill(argb));
+        states.addState(new int[]{}, flatFill(withAlpha(argb, 0.55f)));
+        return states;
+    }
+
+    private Button flatButton(String label, int fill, float textSize, View.OnClickListener l) {
+        Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
-        b.setTextSize(12.5f);
+        b.setTextSize(textSize);
         b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(0xFF4A4A4A);
+        b.setBackgroundTintList(null);
+        b.setBackground(flatButtonBackground(fill));
+        // Material buttons animate elevation; that overlay is what looked like a gradient.
+        b.setStateListAnimator(null);
+        b.setElevation(0f);
+        b.setMinHeight(dpInt(34));
+        b.setMinimumHeight(dpInt(34));
+        b.setPadding(dpInt(12), dpInt(6), dpInt(12), dpInt(6));
         b.setOnClickListener(l);
         return b;
     }
 
-    private Button smallBtn(String label, View.OnClickListener l) {
-        MaterialButton b = new MaterialButton(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setTextSize(12f);
-        b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(0xFF2E2E2E);
-        b.setMinHeight(dpInt(34));
-        b.setPadding(dpInt(10), dpInt(4), dpInt(10), dpInt(4));
-        b.setOnClickListener(l);
-        return b;
+    private void setFlatFill(Button b, int fill) {
+        if (b == null) return;
+        b.setBackgroundTintList(null);
+        b.setBackground(flatButtonBackground(fill));
     }
 
     private LinearLayout cardContainer() {
