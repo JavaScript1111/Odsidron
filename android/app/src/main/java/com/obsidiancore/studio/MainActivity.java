@@ -264,7 +264,8 @@ public class MainActivity extends AppCompatActivity {
             Button b = new MaterialButton(this);
             b.setText(titles[i]);
             b.setAllCaps(false);
-            b.setTextSize(12.5f);
+            // five tabs must fit one row on a phone
+            b.setTextSize(titles.length > 4 ? 11.5f : 12.5f);
             b.setTextColor(Color.WHITE);
             b.setPadding(dpInt(4), dpInt(6), dpInt(4), dpInt(6));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dpInt(40), 1f);
