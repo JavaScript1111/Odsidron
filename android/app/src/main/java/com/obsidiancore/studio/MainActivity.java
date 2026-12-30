@@ -1,13 +1,20 @@
 package com.obsidiancore.studio;
 
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.view.Gravity;
@@ -15,6 +22,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -30,7 +39,9 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import com.google.android.material.button.MaterialButton;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -47,10 +58,22 @@ public class MainActivity extends AppCompatActivity {
     private final AgentRuntime agent = new AgentRuntime();
 
     private ViewFlipper flipper;
-    private Button[] navButtons = new Button[4];
+    private Button[] navButtons = new Button[5];
 
     // Minimal header
     private TextView headerTitleText;
+
+    // Images tab
+    private Button imageBackendFreeBtn, imageBackendOrBtn, imageGenerateBtn;
+    private EditText imagePromptInput, imageKeyInput, imageSizeInput;
+    private TextView imageSizeText, imageStatusText, imageModelText;
+    private ImageView imagePreview;
+    private LinearLayout imageModelsBox, imageKeyBox;
+    private boolean imageUseOpenRouter;
+    private boolean imageExactPixels;
+    private int imageW = 1024, imageH = 1024;
+    private String imageModelFree = "", imageModelOr = "";
+    private byte[] lastImageBytes;
 
     // Chat tab
     private RecyclerView chatRecycler;
@@ -195,8 +218,8 @@ public class MainActivity extends AppCompatActivity {
         headerTitleText.setTypeface(Typeface.DEFAULT_BOLD);
         headerTitleText.setTextSize(14f);
         headerTitleText.setOnClickListener(v -> {
-            if (activeOwner.isEmpty()) switchTab(1);
-            else if (selectedModelName.isEmpty()) switchTab(2);
+            if (activeOwner.isEmpty()) switchTab(2);
+            else if (selectedModelName.isEmpty()) switchTab(3);
         });
         topBar.addView(headerTitleText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -222,6 +245,7 @@ public class MainActivity extends AppCompatActivity {
 
         flipper = new ViewFlipper(this);
         flipper.addView(buildChatTab());
+        flipper.addView(buildImagesTab());
         flipper.addView(buildReposTab());
         flipper.addView(buildModelsTab());
         flipper.addView(buildEngineTab());
@@ -234,7 +258,7 @@ public class MainActivity extends AppCompatActivity {
         navBar.setOrientation(LinearLayout.HORIZONTAL);
         navBar.setBackgroundColor(0xFF161616);
         navBar.setPadding(dpInt(6), dpInt(6), dpInt(6), dpInt(6));
-        String[] titles = {"Chat", "Workspace", "Models", "Engine"};
+        String[] titles = {"Chat", "Images", "Workspace", "Models", "Engine"};
         for (int i = 0; i < titles.length; i++) {
             final int idx = i;
             Button b = new MaterialButton(this);
@@ -503,9 +527,450 @@ public class MainActivity extends AppCompatActivity {
         for (int i = 0; i < navButtons.length; i++) {
             navButtons[i].setBackgroundColor(i == idx ? 0xFF4A4A4A : 0xFF242424);
         }
-        if (idx == 1) refreshRepoChangesUi();
-        if (idx == 2) refreshLocalModelsList();
-        if (idx == 3) refreshEngineProjects();
+        if (idx == 1 && imageModelsBox != null && imageModelsBox.getChildCount() == 0) refreshImageModels();
+        if (idx == 2) refreshRepoChangesUi();
+        if (idx == 3) refreshLocalModelsList();
+        if (idx == 4) refreshEngineProjects();
+    }
+
+    // -------------------------------------------------------------------------
+    // Images tab: text -> picture with a model and a resolution of your choice
+    // -------------------------------------------------------------------------
+    private static final String[] IMAGE_CACHE_FREE = {"image_models_free", "image_model_free"};
+    private static final String[] IMAGE_CACHE_OR = {"image_models_or", "image_model_or"};
+
+    private View buildImagesTab() {
+        imageUseOpenRouter = "openrouter".equals(prefs.getString("image_backend", "free"));
+        imageExactPixels = prefs.getBoolean("image_exact_pixels", false);
+        imageW = ImageGen.clampDimension(prefs.getInt("image_w", 1024));
+        imageH = ImageGen.clampDimension(prefs.getInt("image_h", 1024));
+        imageModelFree = prefs.getString("image_model_free", "");
+        imageModelOr = prefs.getString("image_model_or", "");
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dpInt(12), dpInt(12), dpInt(12), dpInt(16));
+
+        box.addView(sectionTitle("Image generation"));
+        box.addView(infoText("Free backend needs no key. OpenRouter uses your own key and its own image models."));
+
+        LinearLayout backendRow = new LinearLayout(this);
+        backendRow.setOrientation(LinearLayout.HORIZONTAL);
+        imageBackendFreeBtn = smallBtn("Free (no key)", v -> setImageBackend(false));
+        imageBackendOrBtn = smallBtn("OpenRouter", v -> setImageBackend(true));
+        backendRow.addView(imageBackendFreeBtn);
+        backendRow.addView(spaceW(6));
+        backendRow.addView(imageBackendOrBtn);
+        box.addView(backendRow);
+
+        imageKeyBox = new LinearLayout(this);
+        imageKeyBox.setOrientation(LinearLayout.VERTICAL);
+        imageKeyInput = styledEdit("OpenRouter key (sk-or-...)");
+        imageKeyInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        imageKeyInput.setText(prefs.getString("openrouter_key", ""));
+        imageKeyBox.addView(imageKeyInput);
+        LinearLayout keyRow = new LinearLayout(this);
+        keyRow.setOrientation(LinearLayout.HORIZONTAL);
+        keyRow.addView(smallBtn("Save key", v -> {
+            prefs.edit().putString("openrouter_key", imageKeyInput.getText().toString().trim()).apply();
+            toast("Key saved on this device");
+            refreshImageModels();
+        }));
+        keyRow.addView(spaceW(6));
+        keyRow.addView(smallBtn("Load models", v -> refreshImageModels()));
+        imageKeyBox.addView(keyRow);
+        box.addView(imageKeyBox);
+
+        box.addView(sectionTitle("Model for images"));
+        imageModelText = infoText("");
+        box.addView(imageModelText);
+        HorizontalScrollView modelScroll = new HorizontalScrollView(this);
+        modelScroll.setHorizontalScrollBarEnabled(false);
+        imageModelsBox = new LinearLayout(this);
+        imageModelsBox.setOrientation(LinearLayout.HORIZONTAL);
+        imageModelsBox.setPadding(0, dpInt(4), 0, dpInt(4));
+        modelScroll.addView(imageModelsBox);
+        box.addView(modelScroll);
+
+        LinearLayout modelRow = new LinearLayout(this);
+        modelRow.setOrientation(LinearLayout.HORIZONTAL);
+        modelRow.addView(smallBtn("Refresh", v -> refreshImageModels()));
+        modelRow.addView(spaceW(6));
+        modelRow.addView(smallBtn("Other id...", v -> showImageModelDialog()));
+        modelRow.addView(spaceW(6));
+        modelRow.addView(smallBtn("Exact px", v -> toggleExactPixels()));
+        box.addView(modelRow);
+
+        box.addView(sectionTitle("Resolution"));
+        imageSizeText = infoText("");
+        box.addView(imageSizeText);
+        HorizontalScrollView sizeScroll = new HorizontalScrollView(this);
+        sizeScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout sizeRow = new LinearLayout(this);
+        sizeRow.setOrientation(LinearLayout.HORIZONTAL);
+        sizeRow.setPadding(0, dpInt(4), 0, dpInt(4));
+        for (int[] preset : ImageGen.PRESETS) {
+            final int pw = preset[0];
+            final int ph = preset[1];
+            Button chip = smallBtn(pw + "x" + ph, v -> applyImageSize(pw, ph));
+            sizeRow.addView(chip);
+            sizeRow.addView(spaceW(6));
+        }
+        sizeScroll.addView(sizeRow);
+        box.addView(sizeScroll);
+
+        imageSizeInput = styledEdit("custom size, e.g. 1024x1536");
+        imageSizeInput.setText(ImageGen.sizeString(imageW, imageH));
+        box.addView(imageSizeInput);
+        LinearLayout sizeApplyRow = new LinearLayout(this);
+        sizeApplyRow.setOrientation(LinearLayout.HORIZONTAL);
+        sizeApplyRow.addView(smallBtn("Apply size", v -> {
+            int[] parsed = ImageGen.parseSize(imageSizeInput.getText().toString());
+            if (parsed == null) {
+                toast("Use WxH, e.g. 1024x1536");
+                return;
+            }
+            applyImageSize(parsed[0], parsed[1]);
+        }));
+        sizeApplyRow.addView(spaceW(6));
+        sizeApplyRow.addView(smallBtn("Square 1024", v -> applyImageSize(1024, 1024)));
+        box.addView(sizeApplyRow);
+
+        box.addView(sectionTitle("Prompt"));
+        imagePromptInput = styledEdit("a red panda astronaut, studio lighting");
+        imagePromptInput.setGravity(Gravity.TOP);
+        imagePromptInput.setMinLines(3);
+        imagePromptInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        box.addView(imagePromptInput);
+
+        LinearLayout goRow = new LinearLayout(this);
+        goRow.setOrientation(LinearLayout.HORIZONTAL);
+        goRow.setGravity(Gravity.CENTER_VERTICAL);
+        imageGenerateBtn = primaryBtn("Generate image", v -> generateImage());
+        goRow.addView(imageGenerateBtn);
+        imageStatusText = infoText("");
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        statusLp.setMargins(dpInt(8), 0, 0, 0);
+        goRow.addView(imageStatusText, statusLp);
+        box.addView(goRow);
+
+        imagePreview = new ImageView(this);
+        imagePreview.setAdjustViewBounds(true);
+        imagePreview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        imagePreview.setMinimumHeight(dpInt(200));
+        imagePreview.setBackgroundColor(0xFF141414);
+        LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        previewLp.setMargins(0, dpInt(8), 0, dpInt(8));
+        box.addView(imagePreview, previewLp);
+
+        LinearLayout saveRow = new LinearLayout(this);
+        saveRow.setOrientation(LinearLayout.HORIZONTAL);
+        saveRow.addView(smallBtn("Save to gallery", v -> saveLastImage(true)));
+        saveRow.addView(spaceW(6));
+        saveRow.addView(smallBtn("Share", v -> shareLastImage()));
+        box.addView(saveRow);
+
+        sv.addView(box);
+
+        applyImageBackendUi();
+        renderImageModelChips(cachedImageModels());
+        updateImageSizeLabel();
+        setImageBusy(false, "");
+        return sv;
+    }
+
+    private void setImageBackend(boolean openRouter) {
+        imageUseOpenRouter = openRouter;
+        prefs.edit().putString("image_backend", openRouter ? "openrouter" : "free").apply();
+        applyImageBackendUi();
+        renderImageModelChips(cachedImageModels());
+        refreshImageModels();
+    }
+
+    private void applyImageBackendUi() {
+        if (imageBackendFreeBtn != null) {
+            imageBackendFreeBtn.setBackgroundColor(imageUseOpenRouter ? 0xFF242424 : 0xFF3B82F6);
+            imageBackendOrBtn.setBackgroundColor(imageUseOpenRouter ? 0xFF3B82F6 : 0xFF242424);
+        }
+        if (imageKeyBox != null) {
+            imageKeyBox.setVisibility(imageUseOpenRouter ? View.VISIBLE : View.GONE);
+        }
+        updateImageModelLabel();
+    }
+
+    private String currentImageModel() {
+        return imageUseOpenRouter ? imageModelOr : imageModelFree;
+    }
+
+    private String imageCacheKey(int which) {
+        return imageUseOpenRouter ? IMAGE_CACHE_OR[which] : IMAGE_CACHE_FREE[which];
+    }
+
+    private List<ImageGen.ModelOption> cachedImageModels() {
+        List<ImageGen.ModelOption> list = ImageGen.modelsFromJson(prefs.getString(imageCacheKey(0), ""));
+        if (list.isEmpty() && !imageUseOpenRouter) {
+            list = ImageGen.fallbackPollinationsModels();
+        }
+        return list;
+    }
+
+    private void renderImageModelChips(List<ImageGen.ModelOption> models) {
+        if (imageModelsBox == null) return;
+        imageModelsBox.removeAllViews();
+        String selected = currentImageModel();
+        if (models.isEmpty()) {
+            TextView hint = infoText("No models cached yet - press Refresh or use \"Other id...\"");
+            imageModelsBox.addView(hint);
+            updateImageModelLabel();
+            return;
+        }
+        int shown = 0;
+        for (ImageGen.ModelOption model : models) {
+            if (shown >= 40) break;
+            shown++;
+            Button chip = smallBtn(model.label(), v -> selectImageModel(model.id));
+            chip.setTextSize(11.5f);
+            chip.setBackgroundColor(model.id.equals(selected) ? 0xFF3B82F6 : 0xFF242424);
+            imageModelsBox.addView(chip);
+            imageModelsBox.addView(spaceW(6));
+        }
+        updateImageModelLabel();
+    }
+
+    private void selectImageModel(String id) {
+        if (id == null) return;
+        String trimmed = id.trim();
+        if (imageUseOpenRouter) {
+            imageModelOr = trimmed;
+            prefs.edit().putString(IMAGE_CACHE_OR[1], trimmed).apply();
+        } else {
+            imageModelFree = trimmed;
+            prefs.edit().putString(IMAGE_CACHE_FREE[1], trimmed).apply();
+        }
+        renderImageModelChips(cachedImageModels());
+    }
+
+    private void updateImageModelLabel() {
+        if (imageModelText == null) return;
+        String model = currentImageModel();
+        imageModelText.setText(model.isEmpty()
+                ? "No image model selected"
+                : (imageUseOpenRouter ? "OpenRouter · " : "Free · ") + model
+                    + (imageExactPixels ? " · exact pixels" : ""));
+    }
+
+    private void toggleExactPixels() {
+        imageExactPixels = !imageExactPixels;
+        prefs.edit().putBoolean("image_exact_pixels", imageExactPixels).apply();
+        updateImageSizeLabel();
+        updateImageModelLabel();
+        toast(imageExactPixels
+                ? "Asking for exact pixels (falls back to a tier if the provider refuses)"
+                : "Asking by aspect ratio + resolution tier");
+    }
+
+    private void showImageModelDialog() {
+        final EditText input = styledEdit("model id, e.g. google/gemini-2.5-flash-image");
+        input.setText(currentImageModel());
+        new AlertDialog.Builder(this)
+            .setTitle("Image model id")
+            .setView(input)
+            .setPositiveButton("Use", (dialog, which) -> selectImageModel(input.getText().toString()))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void refreshImageModels() {
+        final boolean openRouter = imageUseOpenRouter;
+        final String apiKey = prefs.getString("openrouter_key", "").trim();
+        if (openRouter && apiKey.isEmpty()) {
+            if (imageModelText != null) imageModelText.setText("Add an OpenRouter key to load its image models");
+            return;
+        }
+        if (imageModelText != null) imageModelText.setText("Loading image models...");
+        netExec.execute(() -> {
+            String error = null;
+            List<ImageGen.ModelOption> models;
+            try {
+                models = openRouter
+                        ? ImageGen.fetchOpenRouterImageModels(apiKey)
+                        : ImageGen.fetchPollinationsModels();
+            } catch (Exception e) {
+                models = new ArrayList<>();
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            if (models.isEmpty() && !openRouter) {
+                models = ImageGen.fallbackPollinationsModels();
+            }
+            final List<ImageGen.ModelOption> fetched = models;
+            final String failure = error;
+            final String cacheKey = openRouter ? IMAGE_CACHE_OR[0] : IMAGE_CACHE_FREE[0];
+            if (failure == null && !fetched.isEmpty()) {
+                prefs.edit().putString(cacheKey, ImageGen.modelsToJson(fetched)).apply();
+            }
+            runOnUiThread(() -> {
+                if (openRouter != imageUseOpenRouter) return;
+                if (!fetched.isEmpty()) renderImageModelChips(fetched);
+                if (imageModelText == null) return;
+                if (failure != null && fetched.isEmpty()) {
+                    imageModelText.setText("Models unavailable: " + failure);
+                } else if (failure != null) {
+                    imageModelText.setText(fetched.size() + " cached models (refresh failed: " + failure + ")");
+                } else {
+                    imageModelText.setText(fetched.size() + " image models");
+                }
+            });
+        });
+    }
+
+    private void applyImageSize(int w, int h) {
+        imageW = ImageGen.clampDimension(w);
+        imageH = ImageGen.clampDimension(h);
+        prefs.edit().putInt("image_w", imageW).putInt("image_h", imageH).apply();
+        if (imageSizeInput != null) imageSizeInput.setText(ImageGen.sizeString(imageW, imageH));
+        updateImageSizeLabel();
+    }
+
+    private void updateImageSizeLabel() {
+        if (imageSizeText == null) return;
+        imageSizeText.setText(ImageGen.pixelsLabel(imageW, imageH)
+                + " · " + ImageGen.resolutionTierFor(imageW, imageH) + " tier");
+    }
+
+    private void setImageBusy(boolean busy, String status) {
+        if (imageGenerateBtn != null) {
+            imageGenerateBtn.setEnabled(!busy);
+            imageGenerateBtn.setText(busy ? "Generating..." : "Generate image");
+        }
+        if (imageStatusText != null) imageStatusText.setText(status);
+    }
+
+    private void generateImage() {
+        String prompt = imagePromptInput == null ? "" : imagePromptInput.getText().toString().trim();
+        String problem = ImageGen.validatePrompt(prompt);
+        if (problem != null) {
+            toast(problem);
+            return;
+        }
+        final String apiKey;
+        if (imageUseOpenRouter) {
+            apiKey = imageKeyInput == null ? "" : imageKeyInput.getText().toString().trim();
+            if (apiKey.isEmpty()) {
+                toast("Add your OpenRouter key first");
+                return;
+            }
+            prefs.edit().putString("openrouter_key", apiKey).apply();
+            if (currentImageModel().isEmpty()) {
+                toast("Pick an image model first");
+                return;
+            }
+        } else {
+            apiKey = "";
+            if (currentImageModel().isEmpty()) selectImageModel("sana");
+        }
+        final boolean openRouter = imageUseOpenRouter;
+        final String model = currentImageModel();
+        final int w = imageW;
+        final int h = imageH;
+        final boolean exact = imageExactPixels;
+        final long seed = System.currentTimeMillis() % 1_000_000_000L;
+        setImageBusy(true, "Generating " + ImageGen.sizeString(w, h) + "...");
+        final long started = System.currentTimeMillis();
+        netExec.execute(() -> {
+            try {
+                byte[] bytes = openRouter
+                        ? ImageGen.generateOpenRouter(apiKey, model, prompt, w, h, exact, seed)
+                        : ImageGen.generatePollinations(prompt, model, w, h, seed);
+                Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                if (bitmap == null) {
+                    throw new IOException("Response is not an image (" + bytes.length + " bytes)");
+                }
+                final byte[] imageBytes = bytes;
+                final Bitmap decoded = bitmap;
+                final long tookMs = System.currentTimeMillis() - started;
+                runOnUiThread(() -> {
+                    lastImageBytes = imageBytes;
+                    if (imagePreview != null) imagePreview.setImageBitmap(decoded);
+                    setImageBusy(false, String.format(Locale.US, "%d x %d · %.1fs · %d KB",
+                            decoded.getWidth(), decoded.getHeight(), tookMs / 1000.0,
+                            imageBytes.length / 1024));
+                });
+            } catch (Exception e) {
+                final String message = e.getMessage() == null ? e.toString() : e.getMessage();
+                runOnUiThread(() -> setImageBusy(false, "Failed: " + message));
+            }
+        });
+    }
+
+    private Uri saveImageToGallery(byte[] bytes) throws IOException {
+        String name = "obsidian_" + System.currentTimeMillis() + ".png";
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_PICTURES + "/ObsidianAI");
+            values.put(MediaStore.Images.Media.IS_PENDING, 1);
+            Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new IOException("MediaStore refused the insert");
+            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new IOException("Cannot open the output stream");
+                out.write(bytes);
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            getContentResolver().update(uri, done, null, null);
+            return uri;
+        }
+        File base = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+        File dir = new File(base == null ? getFilesDir() : base, "ObsidianAI");
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("Cannot create the pictures folder");
+        File file = new File(dir, name);
+        try (OutputStream out = new java.io.FileOutputStream(file)) {
+            out.write(bytes);
+        }
+        MediaScannerConnection.scanFile(this, new String[]{file.getAbsolutePath()}, null, null);
+        return Uri.fromFile(file);
+    }
+
+    private void saveLastImage(boolean showToast) {
+        if (lastImageBytes == null) {
+            toast("Generate an image first");
+            return;
+        }
+        try {
+            saveImageToGallery(lastImageBytes);
+            if (showToast) toast("Saved to Pictures/ObsidianAI");
+        } catch (Exception e) {
+            toast("Save failed: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+        }
+    }
+
+    private void shareLastImage() {
+        if (lastImageBytes == null) {
+            toast("Generate an image first");
+            return;
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            saveLastImage(true);
+            toast("Image saved - share it from the gallery");
+            return;
+        }
+        try {
+            Uri uri = saveImageToGallery(lastImageBytes);
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("image/png");
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(share, "Share image"));
+        } catch (Exception e) {
+            toast("Share failed: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+        }
     }
 
     // -------------------------------------------------------------------------
