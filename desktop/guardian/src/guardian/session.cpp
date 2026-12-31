@@ -108,6 +108,8 @@ std::string Session::execute(const std::string& line) {
             freezer_.stop();
             freezer_.clear();
             scanner_.clear();
+            watch_ = false;
+            lastScanValue_.clear();
             const std::string name = target_.name();
             target_.close();
             output = "detached from " + name;
@@ -130,7 +132,22 @@ std::string Session::execute(const std::string& line) {
         output = commandFrozen();
     } else if (command == "clear") {
         scanner_.clear();
+        watch_ = false;
+        lastScanValue_.clear();
         output = "results cleared";
+    } else if (command == "watch") {
+        const std::string what = lower(argument);
+        if (what == "on" || what == "1" || what.empty()) {
+            if (!scanner_.hasResults()) {
+                output = "error: run scan first, there is nothing to watch";
+            } else {
+                watch_ = true;
+                output = "слежение включено: остаются только адреса со значением " + lastScanValue_;
+            }
+        } else {
+            watch_ = false;
+            output = "слежение выключено";
+        }
     } else if (command == "status") {
         output = statusLine();
     } else if (command == "quit" || command == "exit") {
@@ -154,6 +171,7 @@ std::string Session::statusLine() const {
     if (scanner_.hasSnapshot()) {
         line += " | snapshot " + std::to_string(scanner_.snapshotBytes() / (1024 * 1024)) + " MB";
     }
+    if (watch_) line += " | слежение";
     if (scanner_.hasResults()) {
         line += " | " + std::to_string(scanner_.hits().size()) + " hits";
         if (scanner_.truncated()) line += " (capped)";
@@ -234,6 +252,8 @@ std::string Session::commandOpen(const std::string& argument) {
     freezer_.stop();
     freezer_.clear();
     scanner_.clear();
+    watch_ = false;
+    lastScanValue_.clear();
     return "attached to pid " + std::to_string(target_.pid()) + " (" + target_.name() +
            "); value type is " + valueName(scanner_.type());
 }
@@ -260,6 +280,13 @@ std::string Session::commandScan(const std::string& argument) {
         ok = scanner_.scanExact(target_, argument, &error);
     }
     if (!ok) return "error: " + error;
+    if (!scanner_.hasSnapshot() && !scanner_.hasResults()) {
+        watch_ = false;
+    }
+    if (scanner_.hasResults() && what != "any" && what != "unknown" && what != "?") {
+        lastScanValue_ = argument;
+        watch_ = false;
+    }
     if (scanner_.hasSnapshot() && !scanner_.hasResults()) {
         return "snapshot of " + std::to_string(scanner_.snapshotBytes() / (1024 * 1024)) +
                " MB taken; now change the value in the game and run next chg (or inc/dec/unc)";
@@ -360,6 +387,42 @@ std::string Session::commandUnfreeze(const std::string& argument) {
     freezer_.remove(index - 1);
     if (freezer_.size() == 0) freezer_.stop();
     return "released frozen #" + std::to_string(index);
+}
+
+bool Session::canTickWatch() const {
+    if (!watch_ || lastScanValue_.empty() || !target_.isOpen()) return false;
+    return scanner_.hasResults();
+}
+
+std::size_t Session::tickWatch(std::string* note) {
+    if (!canTickWatch()) return scanner_.hits().size();
+    // Very large result lists would be scanned on every tick; the player is
+    // asked to narrow the search instead.
+    if (scanner_.hits().size() > 40000) {
+        if (note) *note = "слишком много результатов для слежения - сузь поиск";
+        return scanner_.hits().size();
+    }
+    std::string error;
+    const std::size_t before = scanner_.hits().size();
+    scanner_.nextScan(target_, FilterKind::Equal, lastScanValue_, &error);
+    const std::size_t left = scanner_.hits().size();
+    if (note) {
+        if (left == 0) {
+            *note = "значение изменилось: ни один адрес больше не равен " + lastScanValue_;
+        } else if (left < before) {
+            *note = "слежение: выпало " + std::to_string(before - left) + ", осталось " +
+                    std::to_string(left);
+        } else {
+            *note = "слежение: осталось " + std::to_string(left);
+        }
+    }
+    if (left == 0) watch_ = false;
+    return left;
+}
+
+std::string Session::regionOfHit(std::size_t index) const {
+    if (index >= scanner_.hits().size()) return {};
+    return target_.describeAddress(scanner_.hits()[index].address);
 }
 
 std::string Session::commandFrozen() const {

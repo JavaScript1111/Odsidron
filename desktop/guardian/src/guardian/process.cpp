@@ -161,6 +161,26 @@ bool Target::regions(std::vector<MemoryRegion>* out, std::string* error) const {
     return true;
 }
 
+std::string Target::describeAddress(uintptr_t address) const {
+    if (!open_ || !handle_) return {};
+    MEMORY_BASIC_INFORMATION info{};
+    if (VirtualQueryEx(static_cast<HANDLE>(handle_), reinterpret_cast<LPCVOID>(address), &info,
+                       sizeof(info)) != sizeof(info)) {
+        return {};
+    }
+    char path[MAX_PATH] = {0};
+    if (info.Type == MEM_IMAGE &&
+        K32GetMappedFileNameA(static_cast<HANDLE>(handle_), info.AllocationBase, path,
+                           sizeof(path) - 1) > 0) {
+        std::string full = path;
+        const std::size_t slash = full.find_last_of("\\/");
+        if (slash != std::string::npos) full = full.substr(slash + 1);
+        return full;
+    }
+    if (info.Type == MEM_MAPPED) return "[mapped]";
+    return info.RegionSize >= 1024 * 1024 ? "[big private block]" : "[private]";
+}
+
 bool Target::read(uintptr_t address, void* buffer, std::size_t size) const {
     if (!open_ || !handle_) return false;
     SIZE_T done = 0;
@@ -308,6 +328,26 @@ bool Target::regions(std::vector<MemoryRegion>* out, std::string* error) const {
                         static_cast<std::size_t>(stop - begin), path});
     }
     return true;
+}
+
+std::string Target::describeAddress(uintptr_t address) const {
+    if (!open_) return {};
+    std::vector<MemoryRegion> all;
+    std::string error;
+    if (!regions(&all, &error)) return {};
+    for (const MemoryRegion& region : all) {
+        if (address < region.base || address >= region.base + region.size) continue;
+        if (region.path.rfind("[heap", 0) == 0) return "[heap]";
+        if (region.path.rfind("[stack", 0) == 0) return "[stack]";
+        if (!region.path.empty() && region.path[0] != '[') {
+            std::string name = region.path;
+            const std::size_t slash = name.find_last_of('/');
+            if (slash != std::string::npos) name = name.substr(slash + 1);
+            if (!name.empty()) return name;
+        }
+        return "[private]";
+    }
+    return {};
 }
 
 bool Target::read(uintptr_t address, void* buffer, std::size_t size) const {

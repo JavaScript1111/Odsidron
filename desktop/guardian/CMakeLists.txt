@@ -25,7 +25,17 @@ endif()
 if(WIN32)
     # One normal Windows program: a window with buttons, no console at all.
     add_executable(GuardianPC WIN32 src/win/overlay_win32.cpp)
-    target_link_libraries(GuardianPC PRIVATE guardian_core user32 gdi32)
+    target_link_libraries(GuardianPC PRIVATE guardian_core user32 gdi32 ole32)
+
+    # "Пипетка": read the number under the cursor through MSAA, when the
+    # toolchain ships the header at all (MinGW does, and the build then links it).
+    include(CheckIncludeFileCXX)
+    check_include_file_cxx("oleacc.h" GUARDIAN_HAVE_OLEACC)
+    if(GUARDIAN_HAVE_OLEACC)
+        target_compile_definitions(GuardianPC PRIVATE GUARDIAN_HAVE_OLEACC=1)
+        target_link_libraries(GuardianPC PRIVATE oleacc oleaut32)
+    endif()
+
     target_compile_options(GuardianPC PRIVATE -Wall -Wextra)
 else()
     add_executable(guardian_cli src/cli/main_cli.cpp)

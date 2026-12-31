@@ -218,6 +218,34 @@ int compareValue(ValueType type, uint64_t a, uint64_t b) {
     return 0;
 }
 
+bool extractNumber(const std::string& text, std::string* out) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        const bool digit = c >= '0' && c <= '9';
+        const bool sign = (c == '-' || c == '+') && i + 1 < text.size() &&
+                          text[i + 1] >= '0' && text[i + 1] <= '9';
+        if (!digit && !sign) {
+            ++i;
+            continue;
+        }
+        std::size_t start = i;
+        if (sign) ++i;
+        while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
+        if (i < text.size() && text[i] == '.' && i + 1 < text.size() && text[i + 1] >= '0' &&
+            text[i + 1] <= '9') {
+            ++i;
+            while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
+        }
+        // Skip thousands separators: 1 234 / 1,234 -> 1234 is left to the caller.
+        std::string number = text.substr(start, i - start);
+        if (number == "-" || number == "+") return false;
+        *out = number;
+        return true;
+    }
+    return false;
+}
+
 uint64_t rawFromBytes(const uint8_t* bytes, ValueType type) {
     uint64_t raw = 0;
     std::memcpy(&raw, bytes, valueSize(type));

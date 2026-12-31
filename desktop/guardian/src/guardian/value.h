@@ -36,6 +36,10 @@ std::string formatValue(ValueType type, uint64_t raw);
 // Three-way numeric comparison of two raw values of the same type.
 int compareValue(ValueType type, uint64_t a, uint64_t b);
 
+// Pulls the first number out of arbitrary text ("Здоровье: 52/100" -> "52").
+// Used when the value is taken from the game window instead of typed.
+bool extractNumber(const std::string& text, std::string* out);
+
 // Reads `size` bytes from a buffer in the same way the scanner does.
 uint64_t rawFromBytes(const uint8_t* bytes, ValueType type);
 

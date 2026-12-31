@@ -46,6 +46,10 @@ public:
     // Writable, readable private mappings - what a game's variables live in.
     bool regions(std::vector<MemoryRegion>* out, std::string* error) const;
 
+    // "game.exe+0x1a20" / "[heap]" / "[stack]" / "private 0x..." - helps to
+    // see what kind of variable an address belongs to.
+    std::string describeAddress(uintptr_t address) const;
+
     bool read(uintptr_t address, void* buffer, std::size_t size) const;
     bool write(uintptr_t address, const void* buffer, std::size_t size) const;
 

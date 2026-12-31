@@ -147,9 +147,23 @@ UiModel buildUi(const Session& session, const UiState& state,
     addWidget(&model, {rightX + rightWidth - searchButton, searchTop, searchButton, 24},
               WidgetKind::Button, "Не знаю", "scanany");
 
+    // ---- watch / auto change / pipette ------------------------------------
+    const int watchTop = searchTop + 30;
+    const bool watching = session.watchEnabled();
+    addWidget(&model, {rightX, watchTop, 196, 26}, WidgetKind::ToggleButton,
+              watching ? "Следить: вкл" : "Следить: выкл", "watch", watching);
+    addWidget(&model, {rightX + 202, watchTop, 214, 26}, WidgetKind::Button,
+              "Искать изменение", "autochanged");
+    addWidget(&model, {rightX + 422, watchTop, 132, 26}, WidgetKind::Button, "Пипетка (F7)",
+              "pick");
+    if (rightWidth > 760) {
+        addWidget(&model, {rightX + 560, watchTop + 4, rightWidth - 566, 20}, WidgetKind::Label,
+                  "«Следить» выкидывает адреса, где число уже не то", "noop");
+    }
+
     // ---- filters ---------------------------------------------------------
     // Eight filters in two rows of four: wide enough for the Russian labels.
-    const int filterTop = searchTop + 30;
+    const int filterTop = watchTop + 30;
     const int filterWidth = std::max(80, (rightWidth - 3 * 6) / 4);
     for (int i = 0; i < 8; ++i) {
         const int column = i % 4;
@@ -194,9 +208,11 @@ UiModel buildUi(const Session& session, const UiState& state,
     // ---- what to change it to (bottom) ------------------------------------
     addWidget(&model, {rightX, selectionRowTop, rightWidth, 22}, WidgetKind::Label,
               state.selectedHit >= 0
-                  ? "Выбрано: #" + std::to_string(state.selectedHit + 1) +
-                        "   " + hexAddress(session.scanner().hits()[static_cast<std::size_t>(
-                                       state.selectedHit)].address)
+                  ? "Выбрано: #" + std::to_string(state.selectedHit + 1) + "   " +
+                        hexAddress(session.scanner().hits()[static_cast<std::size_t>(
+                            state.selectedHit)].address) +
+                        "   ·   " + session.regionOfHit(static_cast<std::size_t>(
+                                          state.selectedHit))
                   : "Нажми строку результата, чтобы выбрать адрес",
               "noop");
 

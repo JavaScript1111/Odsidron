@@ -18,6 +18,11 @@
 #include <windows.h>
 #include <windowsx.h>
 
+#if GUARDIAN_HAVE_OLEACC
+#include <oleacc.h>
+#include <oleauto.h>
+#endif
+
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -29,6 +34,8 @@
 namespace {
 
 constexpr int kHotkeyToggle = 1;
+constexpr int kHotkeyPick = 2;
+constexpr UINT_PTR kAutoChangeTimer = 2;
 // MinGW's wingdi.h has no CLR_NONE, so the "no fill" colour is ours.
 constexpr COLORREF kNoFill = 0xFFFFFFFFu;
 constexpr UINT kRefreshTimer = 1;
@@ -43,6 +50,7 @@ struct AppState {
     HFONT font = nullptr;
     HWND window = nullptr;
     bool processesLoaded = false;
+    ULONGLONG autoChangeAt = 0;
 };
 
 AppState g_app;
@@ -84,6 +92,55 @@ void applyWindowShape(HWND window) {
     InvalidateRect(window, nullptr, FALSE);
 }
 
+// Takes the number from the window under the mouse. Works for programs that
+// expose text through MSAA (launchers, emulators, editors); games that draw
+// their own text in DirectX do not, and then we say so honestly.
+bool pickNumberUnderCursor(std::string* number, std::string* why) {
+#if !GUARDIAN_HAVE_OLEACC
+    (void) number;
+    if (why) {
+        *why = "чтение числа под курсором не поддерживается в этой сборке - впиши число руками";
+    }
+    return false;
+#else
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    IAccessible* accessible = nullptr;
+    VARIANT child{};
+    VariantInit(&child);
+    HRESULT hr = AccessibleObjectFromPoint(cursor, &accessible, &child);
+    if (FAILED(hr) || !accessible) {
+        if (why) {
+            *why = "игра рисует текст сама - прочитать его не получилось, впиши число руками";
+        }
+        return false;
+    }
+    std::string text;
+    auto append = [&text](BSTR value) {
+        if (!value) return;
+        const int size = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
+        if (size > 1) {
+            std::string buffer(static_cast<std::size_t>(size - 1), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, value, -1, buffer.data(), size, nullptr, nullptr);
+            text += buffer;
+        }
+        SysFreeString(value);
+    };
+    BSTR name = nullptr;
+    if (SUCCEEDED(accessible->get_accName(child, &name))) append(name);
+    BSTR value = nullptr;
+    if (SUCCEEDED(accessible->get_accValue(child, &value))) append(value);
+    accessible->Release();
+    VariantClear(&child);
+
+    if (!extractNumber(text, number)) {
+        if (why) *why = "под курсором нет числа - наведи на число в окне игры";
+        return false;
+    }
+    return true;
+#endif
+}
+
 // Runs one command through the session and keeps the first line as the message.
 void runCommand(const std::string& command) {
     if (command.empty()) return;
@@ -121,6 +178,41 @@ void clickAt(int x, int y) {
         g_app.message = "Список процессов обновлён";
         rebuild();
         InvalidateRect(g_app.window, nullptr, FALSE);
+        return;
+    }
+    if (action == "watch") {
+        g_app.session.setWatch(!g_app.session.watchEnabled());
+        g_app.message = g_app.session.watchEnabled()
+                            ? "слежение включено: адреса, где число уже не " +
+                                  g_app.session.lastScanValue() + ", выпадут сами"
+                            : "слежение выключено";
+        rebuild();
+        InvalidateRect(g_app.window, nullptr, FALSE);
+        return;
+    }
+    if (action == "autochanged") {
+        if (!g_app.session.scanner().hasSession()) {
+            runCommand("scan any");
+            g_app.message = "снимок сделан: измени число в игре, через секунду покажу что поменялось";
+        } else {
+            runCommand("next chg");
+        }
+        g_app.autoChangeAt = GetTickCount64() + 1200;
+        SetTimer(g_app.window, kAutoChangeTimer, 1200, nullptr);
+        return;
+    }
+    if (action == "pick") {
+        std::string number;
+        std::string why;
+        if (pickNumberUnderCursor(&number, &why)) {
+            g_app.ui.valueText = number;
+            g_app.message = "взял число " + number + " из окна под курсором";
+            runCommand("scan " + number);
+        } else {
+            g_app.message = why;
+            rebuild();
+            InvalidateRect(g_app.window, nullptr, FALSE);
+        }
         return;
     }
     if (action == "collapse" || action == "expand") {
@@ -228,6 +320,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             if (!g_app.font) g_app.font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
 
             RegisterHotKey(window, kHotkeyToggle, MOD_NOREPEAT, VK_INSERT);
+            RegisterHotKey(window, kHotkeyPick, MOD_NOREPEAT, VK_F7);
             SetTimer(window, kRefreshTimer, 500, nullptr);
 
             RECT work{};
@@ -310,6 +403,19 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                     g_app.ui.collapsed = true;
                     applyWindowShape(window);
                     return 0;
+                case VK_F7: {
+                    std::string number;
+                    std::string why;
+                    if (pickNumberUnderCursor(&number, &why)) {
+                        g_app.ui.valueText = number;
+                        runCommand("scan " + number);
+                    } else {
+                        g_app.message = why;
+                        rebuild();
+                        InvalidateRect(g_app.window, nullptr, FALSE);
+                    }
+                    return 0;
+                }
                 case VK_F5:
                     reloadProcesses();
                     rebuild();
@@ -328,6 +434,19 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             }
         }
         case WM_HOTKEY: {
+            if (wParam == kHotkeyPick) {
+                std::string number;
+                std::string why;
+                if (pickNumberUnderCursor(&number, &why)) {
+                    g_app.ui.valueText = number;
+                    runCommand("scan " + number);
+                } else {
+                    g_app.message = why;
+                    rebuild();
+                    InvalidateRect(window, nullptr, FALSE);
+                }
+                return 0;
+            }
             if (wParam == kHotkeyToggle) {
                 // Insert folds the window into the small bar and back.
                 g_app.ui.collapsed = !g_app.ui.collapsed;
@@ -340,7 +459,20 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         }
         case WM_TIMER: {
+            if (wParam == kAutoChangeTimer) {
+                KillTimer(window, kAutoChangeTimer);
+                if (GetTickCount64() >= g_app.autoChangeAt) {
+                    runCommand("next chg");
+                    g_app.message += "  (нажми «Искать изменение» ещё раз, чтобы сузить)";
+                }
+                return 0;
+            }
             if (wParam == kRefreshTimer && IsWindowVisible(window)) {
+                if (g_app.session.canTickWatch()) {
+                    std::string note;
+                    g_app.session.tickWatch(&note);
+                    if (!note.empty()) g_app.message = note;
+                }
                 rebuild();
                 InvalidateRect(window, nullptr, FALSE);
             }
@@ -352,6 +484,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             return 0;
         case WM_DESTROY:
             UnregisterHotKey(window, kHotkeyToggle);
+            UnregisterHotKey(window, kHotkeyPick);
             KillTimer(window, kRefreshTimer);
             g_app.session.freezer().stop();
             PostQuitMessage(0);
@@ -365,6 +498,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     SetProcessDPIAware();
+    // Needed for reading the text under the cursor through MSAA.
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     WNDCLASSEXW windowClass{};
     windowClass.cbSize = sizeof(windowClass);
@@ -395,5 +530,6 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    CoUninitialize();
     return 0;
 }

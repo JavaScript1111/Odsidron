@@ -35,6 +35,20 @@ public:
     // One line for the overlay header.
     std::string statusLine() const;
 
+    // "Слежение": keep only the addresses that still hold the number we
+    // searched for. When the game changes the value, its address drops out of
+    // the list on the next tick - which is exactly what tells the player that
+    // this address was not the variable they are after.
+    void setWatch(bool on) { watch_ = on; }
+    bool watchEnabled() const { return watch_; }
+    const std::string& lastScanValue() const { return lastScanValue_; }
+    bool canTickWatch() const;
+    // Re-checks the results against the searched number, returns how many are left.
+    std::size_t tickWatch(std::string* note);
+
+    // Where the address lives: "game.exe", "[heap]", "[stack]", "[private]".
+    std::string regionOfHit(std::size_t index) const;
+
     // Everything printed so far, newest last (capped).
     const std::deque<std::string>& scrollback() const { return scrollback_; }
     void pushScrollback(const std::string& text);
@@ -63,6 +77,8 @@ private:
     Freezer freezer_;
     std::deque<std::string> scrollback_;
     bool wantsQuit_ = false;
+    bool watch_ = false;
+    std::string lastScanValue_;
 };
 
 }  // namespace guardian

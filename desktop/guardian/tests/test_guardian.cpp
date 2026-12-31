@@ -77,6 +77,15 @@ void testValues() {
           "float alias");
     check(!guardian::valueTypeFromName("nonsense", &type), "unknown type rejected");
 
+    std::string number;
+    check(guardian::extractNumber("Здоровье: 52/100", &number) && number == "52",
+          "число из текста окна");
+    check(guardian::extractNumber("Уровень 7", &number) && number == "7", "число без двоеточия");
+    check(guardian::extractNumber("мана 3.5", &number) && number == "3.5", "дробное из текста");
+    check(guardian::extractNumber("-12 hp", &number) && number == "-12", "минус из текста");
+    check(!guardian::extractNumber("нет тут чисел", &number), "текст без чисел");
+    check(!guardian::extractNumber("", &number), "пустой текст");
+
     guardian::FilterKind kind = guardian::FilterKind::Equal;
     check(guardian::filterFromName("inc", &kind) && kind == guardian::FilterKind::Increased,
           "filter alias inc");
@@ -93,6 +102,9 @@ void testSessionBasics() {
     guardian::Session session;
 
     check(session.execute("help").find("scan") != std::string::npos, "help mentions scan");
+    check(session.execute("watch on").rfind("error:", 0) == 0,
+          "watch without a scan explains what to do");
+    check(!session.watchEnabled(), "watch stays off without results");
     check(session.execute("scan 5").rfind("error:", 0) == 0, "scan without target is an error");
     check(session.execute("write 1 2").rfind("error:", 0) == 0, "write without target is an error");
     check(session.execute("type f32") == "value type: f32", "type switches");
@@ -190,6 +202,22 @@ void testUiModel() {
     }
     check(sawReplaceField && sawReplaceButton && sawFreezeButton,
           "внизу есть поле «Заменить на» и кнопки «Заменить» / «Заморозить»");
+
+    bool sawWatch = false;
+    bool sawAutoChange = false;
+    bool sawPick = false;
+    for (const guardian::ui::Widget& widget : model.widgets) {
+        if (widget.action == "watch") sawWatch = true;
+        if (widget.action == "autochanged") sawAutoChange = true;
+        if (widget.action == "pick") sawPick = true;
+    }
+    check(sawWatch, "есть кнопка «Следить»");
+    check(sawAutoChange, "есть кнопка «Искать изменение»");
+    check(sawPick, "есть кнопка «Пипетка»");
+    check(guardian::ui::actionToCommand("watch", session, state).empty(),
+          "«Следить» - это режим окна, а не команда");
+    check(guardian::ui::actionToCommand("pick", session, state).empty(),
+          "«Пипетка» - тоже действие окна");
 
     // Collapsed: only the small bar with Открыть / Выход, nothing else.
     guardian::ui::UiState collapsed;
@@ -389,6 +417,28 @@ void testAgainstProcess(const char* targetPath) {
     check(contains(ask(&child, "check"), "health 777"), "frozen value wins over the game");
     check(session.freezer().totalWrites() > 0, "freezer really wrote");
     check(contains(session.execute("frozen"), "= 777"), "frozen list shows the value");
+
+    // --- watch mode: the list drops the address when the value changes ------
+    check(session.execute("unfreeze all").find("released") != std::string::npos ||
+              !session.freezer().running(),
+          "freezer released before the watch test");
+    session.execute("type i32");
+    session.execute("scan 777");
+    check(session.scanner().hits().size() >= 1, "value is found again for watching");
+    check(session.execute("watch on").find("слежение") != std::string::npos, "watch turns on");
+    check(session.watchEnabled(), "watch flag is on");
+    std::string watchNote;
+    const std::size_t beforeTick = session.tickWatch(&watchNote);
+    check(beforeTick == session.scanner().hits().size(), "watch keeps the value while it matches");
+    ask(&child, "damage");  // the game changes 777 -> 1
+    session.tickWatch(&watchNote);
+    check(session.scanner().hits().empty(),
+          "watch drops the address once the number is not the one we searched: " + watchNote);
+    check(!session.watchEnabled(), "watch switches itself off when nothing is left");
+    session.execute("type i32");
+    session.execute("scan 1");
+    check(session.regionOfHit(0) != "", "the region of the selected address is known: " +
+                                            session.regionOfHit(0));
 
     // --- unfreeze ----------------------------------------------------------
     session.execute("unfreeze all");
