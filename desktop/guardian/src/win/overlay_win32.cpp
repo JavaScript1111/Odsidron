@@ -42,7 +42,6 @@ struct AppState {
     std::string message;
     HFONT font = nullptr;
     HWND window = nullptr;
-    HWND previousFocus = nullptr;
     bool processesLoaded = false;
 };
 
@@ -74,21 +73,15 @@ void rebuild() {
                                         width, height);
 }
 
-void showOverlay(HWND window) {
-    g_app.previousFocus = GetForegroundWindow();
-    ShowWindow(window, SW_SHOW);
-    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-    SetForegroundWindow(window);
-    SetFocus(window);
+void applyWindowShape(HWND window) {
+    RECT current{};
+    GetWindowRect(window, &current);
+    const int width = g_app.ui.collapsed ? guardian::ui::kBarWidth : guardian::ui::kDefaultWidth;
+    const int height = g_app.ui.collapsed ? guardian::ui::kBarHeight : guardian::ui::kDefaultHeight;
+    SetWindowPos(window, HWND_TOPMOST, current.left, current.top, width, height,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    rebuild();
     InvalidateRect(window, nullptr, FALSE);
-}
-
-void hideOverlay(HWND window) {
-    ShowWindow(window, SW_HIDE);
-    if (g_app.previousFocus && IsWindow(g_app.previousFocus) &&
-        g_app.previousFocus != window) {
-        SetForegroundWindow(g_app.previousFocus);
-    }
 }
 
 // Runs one command through the session and keeps the first line as the message.
@@ -120,7 +113,7 @@ void clickAt(int x, int y) {
     const std::string action = widget->action;
 
     if (action.rfind("focus:", 0) == 0) {
-        focusField(action == "focus:filter" ? 1 : 2);
+        focusField(action == "focus:filter" ? 1 : action == "focus:value" ? 2 : 3);
         return;
     }
     if (action == "refresh") {
@@ -130,8 +123,9 @@ void clickAt(int x, int y) {
         InvalidateRect(g_app.window, nullptr, FALSE);
         return;
     }
-    if (action == "hide") {
-        hideOverlay(g_app.window);
+    if (action == "collapse" || action == "expand") {
+        g_app.ui.collapsed = action == "collapse";
+        applyWindowShape(g_app.window);
         return;
     }
     if (action.rfind("select:", 0) == 0) {
@@ -209,8 +203,12 @@ void draw(HDC dc, int width, int height) {
         DrawTextW(dc, widen(widget.label).c_str(), -1, &text,
                   DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 
-        if (widget.kind == guardian::ui::WidgetKind::Input &&
-            g_app.ui.focus == (widget.action == "focus:filter" ? 1 : 2)) {
+        const int widgetFocus = widget.action == "focus:filter"   ? 1
+                                : widget.action == "focus:value"  ? 2
+                                : widget.action == "focus:replace" ? 3
+                                                                  : 0;
+        if (widget.kind == guardian::ui::WidgetKind::Input && widgetFocus != 0 &&
+            g_app.ui.focus == widgetFocus) {
             HBRUSH border = CreateSolidBrush(RGB(96, 150, 226));
             FrameRect(dc, &box, border);
             DeleteObject(border);
@@ -288,8 +286,10 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         case WM_CHAR: {
             const wchar_t ch = static_cast<wchar_t>(wParam);
-            std::string* field = g_app.ui.focus == 1 ? &g_app.ui.processFilter
-                                 : g_app.ui.focus == 2 ? &g_app.ui.valueText : nullptr;
+            std::string* field = g_app.ui.focus == 1   ? &g_app.ui.processFilter
+                                 : g_app.ui.focus == 2 ? &g_app.ui.valueText
+                                 : g_app.ui.focus == 3 ? &g_app.ui.replaceText
+                                                       : nullptr;
             if (!field) return 0;
             if (ch == L'\r') {
                 if (g_app.ui.focus == 2) runCommand("scan " + g_app.ui.valueText);
@@ -307,7 +307,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         case WM_KEYDOWN: {
             switch (wParam) {
                 case VK_ESCAPE:
-                    hideOverlay(window);
+                    g_app.ui.collapsed = true;
+                    applyWindowShape(window);
                     return 0;
                 case VK_F5:
                     reloadProcesses();
@@ -317,6 +318,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 case VK_DELETE: {
                     if (g_app.ui.focus == 1) g_app.ui.processFilter.clear();
                     if (g_app.ui.focus == 2) g_app.ui.valueText.clear();
+                    if (g_app.ui.focus == 3) g_app.ui.replaceText.clear();
                     rebuild();
                     InvalidateRect(window, nullptr, FALSE);
                     return 0;
@@ -327,10 +329,12 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         case WM_HOTKEY: {
             if (wParam == kHotkeyToggle) {
-                if (IsWindowVisible(window)) {
-                    hideOverlay(window);
-                } else {
-                    showOverlay(window);
+                // Insert folds the window into the small bar and back.
+                g_app.ui.collapsed = !g_app.ui.collapsed;
+                applyWindowShape(window);
+                if (!g_app.ui.collapsed) {
+                    SetForegroundWindow(window);
+                    SetFocus(window);
                 }
             }
             return 0;

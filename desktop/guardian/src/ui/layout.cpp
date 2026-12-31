@@ -67,6 +67,15 @@ UiModel buildUi(const Session& session, const UiState& state,
     model.message = message;
     for (const std::string& line : session.scrollback()) model.logLines.push_back(line);
 
+    if (state.collapsed) {
+        // Collapsed: just a small always-on-top bar with a way back.
+        addWidget(&model, {kMargin, 0, std::max(80, width - 214), kBarHeight}, WidgetKind::Label,
+                  "Guardian PC  ·  " + model.status, "noop");
+        addWidget(&model, {width - 200, 8, 104, 32}, WidgetKind::Button, "Открыть", "expand");
+        addWidget(&model, {width - 90, 8, 82, 32}, WidgetKind::Button, "Выход", "quit");
+        return model;
+    }
+
     const int contentTop = kHeaderHeight + 4;
     const int logTop = height - kLogHeight;
     const int contentBottom = logTop - kMargin;
@@ -77,7 +86,7 @@ UiModel buildUi(const Session& session, const UiState& state,
 
     addWidget(&model, {kMargin, 0, width - 220, kHeaderHeight}, WidgetKind::Label,
               "Guardian PC  ·  " + model.status, "noop");
-    addWidget(&model, {width - 206, 3, 92, 24}, WidgetKind::Button, "Свернуть", "hide");
+    addWidget(&model, {width - 206, 3, 92, 24}, WidgetKind::Button, "Свернуть", "collapse");
     addWidget(&model, {width - 108, 3, 100, 24}, WidgetKind::Button, "Выход", "quit");
 
     // ---- processes -------------------------------------------------------
@@ -154,10 +163,11 @@ UiModel buildUi(const Session& session, const UiState& state,
     const int resultsTop = filterTop + 2 * 29 + 24;
     const int frozenBlock = 22 + 2 * kRowHeight;
     const int frozenTop = contentBottom - frozenBlock;
-    const int actionsTop = frozenTop - 30;
-    model.resultsArea = {rightX, resultsTop, rightWidth, actionsTop - 6 - resultsTop};
+    const int replaceRowTop = frozenTop - 36;
+    const int selectionRowTop = replaceRowTop - 26;
+    model.resultsArea = {rightX, resultsTop, rightWidth, selectionRowTop - 6 - resultsTop};
     const int resultsRows =
-        std::max(kMinResultsRows, (actionsTop - 6 - resultsTop) / kRowHeight);
+        std::max(kMinResultsRows, (selectionRowTop - 6 - resultsTop) / kRowHeight);
     model.resultsRows = resultsRows;
 
     const std::size_t totalHits = session.scanner().hits().size();
@@ -181,19 +191,28 @@ UiModel buildUi(const Session& session, const UiState& state,
                   "select:" + std::to_string(index), state.selectedHit == index);
     }
 
-    // ---- write / freeze ---------------------------------------------------
-    addWidget(&model, {rightX, actionsTop, std::max(120, rightWidth - 250), 26},
-              WidgetKind::Label,
+    // ---- what to change it to (bottom) ------------------------------------
+    addWidget(&model, {rightX, selectionRowTop, rightWidth, 22}, WidgetKind::Label,
               state.selectedHit >= 0
                   ? "Выбрано: #" + std::to_string(state.selectedHit + 1) +
-                        "   (новое число — из поля «значение»)"
+                        "   " + hexAddress(session.scanner().hits()[static_cast<std::size_t>(
+                                       state.selectedHit)].address)
                   : "Нажми строку результата, чтобы выбрать адрес",
               "noop");
-    const int actionButton = 116;
-    addWidget(&model, {rightX + rightWidth - 2 * (actionButton + 6), actionsTop - 3,
-                       actionButton, kButtonHeight},
-              WidgetKind::Button, "Записать", "write");
-    addWidget(&model, {rightX + rightWidth - actionButton, actionsTop - 3, actionButton,
+
+    const int changeButton = 118;
+    const int labelWidth = 104;
+    addWidget(&model, {rightX, replaceRowTop, labelWidth, 26}, WidgetKind::Label,
+              "Заменить на:", "noop");
+    addWidget(&model,
+              {rightX + labelWidth, replaceRowTop,
+               rightWidth - labelWidth - 2 * (changeButton + 6), 26},
+              WidgetKind::Input,
+              state.replaceText.empty() ? "новое число" : state.replaceText, "focus:replace");
+    addWidget(&model, {rightX + rightWidth - 2 * (changeButton + 6), replaceRowTop - 1,
+                       changeButton, kButtonHeight},
+              WidgetKind::Button, "Заменить", "write");
+    addWidget(&model, {rightX + rightWidth - changeButton, replaceRowTop - 1, changeButton,
                        kButtonHeight},
               WidgetKind::Button, "Заморозить", "freeze");
 
@@ -251,8 +270,8 @@ std::string actionToCommand(const std::string& action, const Session& session,
     if (action.rfind("open:", 0) == 0) return "open " + after("open:");
     if (action.rfind("type:", 0) == 0) return "type " + after("type:");
     if (action == "write" || action == "freeze") {
-        if (state.selectedHit < 0 || state.valueText.empty()) return std::string();
-        return action + " " + std::to_string(state.selectedHit + 1) + " " + state.valueText;
+        if (state.selectedHit < 0 || state.replaceText.empty()) return std::string();
+        return action + " " + std::to_string(state.selectedHit + 1) + " " + state.replaceText;
     }
     if (action == "unfreeze:all") return "unfreeze all";
     if (action.rfind("unfreeze:", 0) == 0) {

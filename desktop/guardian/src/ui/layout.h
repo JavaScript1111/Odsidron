@@ -44,11 +44,13 @@ struct Widget {
 
 struct UiState {
     std::string processFilter;
-    std::string valueText;
-    int focus = 0;  // 0 - none, 1 - process filter, 2 - value
+    std::string valueText;    // what we are looking for
+    std::string replaceText;  // what to put into the selected address
+    int focus = 0;  // 0 - none, 1 - process filter, 2 - value, 3 - replace
     int resultsScroll = 0;
     int processScroll = 0;
     int selectedHit = -1;
+    bool collapsed = false;  // collapsed = a small bar with "Открыть"
 };
 
 struct UiModel {
@@ -64,7 +66,9 @@ struct UiModel {
 };
 
 constexpr int kDefaultWidth = 980;
-constexpr int kDefaultHeight = 660;
+constexpr int kDefaultHeight = 700;
+constexpr int kBarWidth = 600;
+constexpr int kBarHeight = 48;
 constexpr int kMinResultsRows = 3;
 constexpr int kMinProcessRows = 3;
 

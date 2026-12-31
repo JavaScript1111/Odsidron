@@ -162,12 +162,13 @@ void testUiModel() {
           "filter command keeps the value");
     check(guardian::ui::actionToCommand("next:inc", session, state) == "next inc 100",
           "relative filter command");
+    state.replaceText = "500";
     check(guardian::ui::actionToCommand("write", session, state).empty(),
-          "write needs a selected row");
+          "replace needs a selected row");
     state.selectedHit = 2;
-    check(guardian::ui::actionToCommand("write", session, state) == "write 3 100",
-          "write works on the selected row");
-    check(guardian::ui::actionToCommand("freeze", session, state) == "freeze 3 100",
+    check(guardian::ui::actionToCommand("write", session, state) == "write 3 500",
+          "Замена берёт число из поля «Заменить на», а не из поиска");
+    check(guardian::ui::actionToCommand("freeze", session, state) == "freeze 3 500",
           "freeze works on the selected row");
     check(guardian::ui::actionToCommand("unfreeze:all", session, state) == "unfreeze all",
           "release all");
@@ -177,6 +178,51 @@ void testUiModel() {
           "selecting a row only touches the window");
     check(guardian::ui::actionToCommand("hide", session, state).empty(),
           "hide is a window action");
+
+    // The bottom block offers the change field and the two buttons.
+    bool sawReplaceField = false;
+    bool sawReplaceButton = false;
+    bool sawFreezeButton = false;
+    for (const guardian::ui::Widget& widget : model.widgets) {
+        if (widget.action == "focus:replace") sawReplaceField = true;
+        if (widget.label == "Заменить") sawReplaceButton = true;
+        if (widget.label == "Заморозить") sawFreezeButton = true;
+    }
+    check(sawReplaceField && sawReplaceButton && sawFreezeButton,
+          "внизу есть поле «Заменить на» и кнопки «Заменить» / «Заморозить»");
+
+    // Collapsed: only the small bar with Открыть / Выход, nothing else.
+    guardian::ui::UiState collapsed;
+    collapsed.collapsed = true;
+    guardian::ui::UiModel bar = guardian::ui::buildUi(
+        session, collapsed, processes, "", guardian::ui::kBarWidth, guardian::ui::kBarHeight);
+    check(bar.widgets.size() == 3, "свёрнутое окно — это одна плашка из трёх элементов");
+    bool sawOpen = false;
+    bool sawQuit = false;
+    for (const guardian::ui::Widget& widget : bar.widgets) {
+        check(widget.rect.x >= 0 && widget.rect.y >= 0 &&
+                  widget.rect.x + widget.rect.w <= guardian::ui::kBarWidth &&
+                  widget.rect.y + widget.rect.h <= guardian::ui::kBarHeight,
+              "элемент плашки влезает в плашку: " + widget.label);
+        if (widget.action == "expand") sawOpen = true;
+        if (widget.action == "quit") sawQuit = true;
+    }
+    check(sawOpen, "в плашке есть кнопка «Открыть»");
+    check(sawQuit, "в плашке есть кнопка «Выход»");
+
+    const guardian::ui::Widget* openButton = nullptr;
+    for (const guardian::ui::Widget& widget : bar.widgets) {
+        if (widget.action == "expand") openButton = &widget;
+    }
+    if (openButton) {
+        const guardian::ui::Widget* hit =
+            guardian::ui::hitTest(bar, openButton->rect.x + 4, openButton->rect.y + 4);
+        check(hit == openButton, "hit testing finds «Открыть»");
+        check(guardian::ui::actionToCommand("expand", session, collapsed).empty(),
+              "«Открыть» is a window action");
+    }
+    check(guardian::ui::actionToCommand("collapse", session, state).empty(),
+          "«Свернуть» is a window action too");
 
     // The filter narrows the visible process rows.
     guardian::ui::UiState filtered;

@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
     // (and rendered) without Windows.
     bool ranCommands = false;
     bool dumpUi = false;
+    bool collapsedBar = false;
     std::string lastMessage;
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
@@ -34,6 +35,9 @@ int main(int argc, char** argv) {
             ranCommands = true;
         } else if (argument == "--ui-dump") {
             dumpUi = true;
+        } else if (argument == "--ui-bar") {
+            dumpUi = true;
+            collapsedBar = true;
         } else if (argument == "--help" || argument == "-h") {
             printBanner();
             std::printf("%s\n", session.execute("help").c_str());
@@ -48,10 +52,13 @@ int main(int argc, char** argv) {
         std::vector<guardian::ProcessEntry> processes = guardian::Target::list(nullptr);
         guardian::ui::UiState state;
         state.valueText = "987654321";
+        state.replaceText = "99999";
+        state.collapsed = collapsedBar;
         if (session.scanner().hasResults()) state.selectedHit = 0;
+        const int width = collapsedBar ? guardian::ui::kBarWidth : guardian::ui::kDefaultWidth;
+        const int height = collapsedBar ? guardian::ui::kBarHeight : guardian::ui::kDefaultHeight;
         const guardian::ui::UiModel model =
-            guardian::ui::buildUi(session, state, processes, lastMessage,
-                                   guardian::ui::kDefaultWidth, guardian::ui::kDefaultHeight);
+            guardian::ui::buildUi(session, state, processes, lastMessage, width, height);
         for (const guardian::ui::Widget& widget : model.widgets) {
             std::printf("%d %d %d %d %d %d\t%s\t%s\n", widget.rect.x, widget.rect.y,
                         widget.rect.w, widget.rect.h, static_cast<int>(widget.kind),
