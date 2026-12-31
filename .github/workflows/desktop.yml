@@ -1,0 +1,53 @@
+name: Guardian PC Build
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux build + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S desktop/guardian -B build-guardian -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build-guardian -j"$(nproc)"
+      - name: Tests (unit + live process)
+        run: ctest --test-dir build-guardian --output-on-failure
+      - name: Smoke test the CLI
+        run: |
+          ./build-guardian/guardian_cli --exec "status" --exec "type f32" --exec "help" | head -20
+
+  windows-cross:
+    name: Windows cross-compile (overlay)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64
+      - name: Configure
+        run: |
+          cmake -S desktop/guardian -B build-win \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
+            -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
+            -DCMAKE_BUILD_TYPE=Release
+      - name: Build overlay
+        run: cmake --build build-win -j"$(nproc)" --target GuardianPC guardian_cli
+      - name: Check the executables
+        run: |
+          ls -l build-win/GuardianPC.exe build-win/guardian_cli.exe
+          x86_64-w64-mingw32-objdump -p build-win/GuardianPC.exe | grep -E "DLL Name|Subsystem" | head -10
