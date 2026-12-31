@@ -1,7 +1,9 @@
-// Guardian PC overlay for Windows: an always-on-top console that floats above
-// the game, searches the game's memory and keeps frozen values rewritten while
-// the game runs. Hotkey: Insert shows/hides it (the game keeps running when the
-// overlay is hidden - the freezer writes on its own thread).
+// Guardian PC - a normal Windows window that floats above the game, with mouse
+// and keyboard controls (no console, no command line).
+//
+// Safety notes that matter: the program only opens the process you pick in the
+// left list, only reads/writes that process's own memory, never touches files,
+// the registry, services or autostart, and makes no network calls.
 
 #ifndef UNICODE
 #define UNICODE
@@ -16,69 +18,64 @@
 #include <windows.h>
 #include <windowsx.h>
 
-#include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
+#include "guardian/process.h"
 #include "guardian/session.h"
+#include "ui/layout.h"
 
 namespace {
 
 constexpr int kHotkeyToggle = 1;
-constexpr int kWindowWidth = 780;
-constexpr int kWindowHeight = 460;
-constexpr int kPadding = 10;
 constexpr UINT kRefreshTimer = 1;
+constexpr int kPadding = 6;
 
-struct OverlayState {
+struct AppState {
     guardian::Session session;
-    std::string input;
-    std::vector<std::string> history;
-    std::size_t historyCursor = 0;
-    int scrollOffset = 0;  // 0 = stick to the newest line
+    guardian::ui::UiState ui;
+    guardian::ui::UiModel model;
+    std::vector<guardian::ProcessEntry> processes;
+    std::string message;
     HFONT font = nullptr;
-    int lineHeight = 18;
+    HWND window = nullptr;
     HWND previousFocus = nullptr;
+    bool processesLoaded = false;
 };
 
-OverlayState g_state;
+AppState g_app;
 
 std::wstring widen(const std::string& text) {
     if (text.empty()) return std::wstring();
-    int size = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
+    const int size =
+        MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), nullptr, 0);
     if (size <= 0) return L"";
     std::wstring out(static_cast<std::size_t>(size), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()), out.data(), size);
     return out;
 }
 
-int visibleLineCount(const RECT& client) {
-    const int usable = static_cast<int>(client.bottom) - kPadding * 2 - g_state.lineHeight * 2;
-    return std::max(1, usable / g_state.lineHeight);
+void reloadProcesses() {
+    std::string error;
+    g_app.processes = guardian::Target::list(&error);
+    g_app.processesLoaded = true;
+    if (!error.empty() && g_app.message.empty()) g_app.message = error;
 }
 
-void executeInput(HWND window) {
-    if (g_state.input.empty()) return;
-    g_state.history.push_back(g_state.input);
-    g_state.historyCursor = g_state.history.size();
-    g_state.session.execute(g_state.input);
-    g_state.input.clear();
-    g_state.scrollOffset = 0;
-    InvalidateRect(window, nullptr, FALSE);
-}
-
-void scroll(HWND window, int delta) {
-    const std::size_t total = g_state.session.scrollback().size();
-    const int maximum = static_cast<int>(total);
-    g_state.scrollOffset = std::max(0, std::min(maximum, g_state.scrollOffset + delta));
-    InvalidateRect(window, nullptr, FALSE);
+void rebuild() {
+    RECT client{};
+    if (g_app.window) GetClientRect(g_app.window, &client);
+    const int width = client.right > 0 ? client.right : guardian::ui::kDefaultWidth;
+    const int height = client.bottom > 0 ? client.bottom : guardian::ui::kDefaultHeight;
+    g_app.model = guardian::ui::buildUi(g_app.session, g_app.ui, g_app.processes, g_app.message,
+                                        width, height);
 }
 
 void showOverlay(HWND window) {
-    g_state.previousFocus = GetForegroundWindow();
-    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    g_app.previousFocus = GetForegroundWindow();
     ShowWindow(window, SW_SHOW);
+    SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     SetForegroundWindow(window);
     SetFocus(window);
     InvalidateRect(window, nullptr, FALSE);
@@ -86,69 +83,137 @@ void showOverlay(HWND window) {
 
 void hideOverlay(HWND window) {
     ShowWindow(window, SW_HIDE);
-    if (g_state.previousFocus && IsWindow(g_state.previousFocus)) {
-        SetForegroundWindow(g_state.previousFocus);
+    if (g_app.previousFocus && IsWindow(g_app.previousFocus) &&
+        g_app.previousFocus != window) {
+        SetForegroundWindow(g_app.previousFocus);
     }
 }
 
-void draw(HDC dc, const RECT& client) {
-    const int width = client.right - client.left;
-    const int height = client.bottom - client.top;
+// Runs one command through the session and keeps the first line as the message.
+void runCommand(const std::string& command) {
+    if (command.empty()) return;
+    const std::string output = g_app.session.execute(command);
+    if (output == "[quit]") {
+        PostMessageW(g_app.window, WM_CLOSE, 0, 0);
+        return;
+    }
+    if (!output.empty()) {
+        std::string first = output.substr(0, output.find('\n'));
+        g_app.message = first;
+    }
+    rebuild();
+    InvalidateRect(g_app.window, nullptr, FALSE);
+}
 
-    HBRUSH background = CreateSolidBrush(RGB(12, 12, 12));
-    FillRect(dc, &client, background);
+void focusField(int field) {
+    g_app.ui.focus = field;
+    rebuild();
+    InvalidateRect(g_app.window, nullptr, FALSE);
+}
+
+void clickAt(int x, int y) {
+    const guardian::ui::Widget* widget = guardian::ui::hitTest(g_app.model, x, y);
+    if (!widget) return;
+    // Copy: running a command rebuilds the widget list under our feet.
+    const std::string action = widget->action;
+
+    if (action.rfind("focus:", 0) == 0) {
+        focusField(action == "focus:filter" ? 1 : 2);
+        return;
+    }
+    if (action == "refresh") {
+        reloadProcesses();
+        g_app.message = "Список процессов обновлён";
+        rebuild();
+        InvalidateRect(g_app.window, nullptr, FALSE);
+        return;
+    }
+    if (action == "hide") {
+        hideOverlay(g_app.window);
+        return;
+    }
+    if (action.rfind("select:", 0) == 0) {
+        g_app.ui.selectedHit =
+            std::atoi(action.substr(std::string("select:").size()).c_str());
+        rebuild();
+        InvalidateRect(g_app.window, nullptr, FALSE);
+        return;
+    }
+    const std::string command = guardian::ui::actionToCommand(action, g_app.session, g_app.ui);
+    if (!command.empty()) {
+        runCommand(command);
+        return;
+    }
+    if (action == "quit") runCommand("quit");
+}
+
+COLORREF kindColour(guardian::ui::WidgetKind kind, bool selected, bool hovered) {
+    using guardian::ui::WidgetKind;
+    switch (kind) {
+        case WidgetKind::Button:
+        case WidgetKind::ToggleButton:
+            if (selected) return RGB(52, 104, 178);
+            return hovered ? RGB(66, 66, 66) : RGB(52, 52, 52);
+        case WidgetKind::HitRow:
+        case WidgetKind::ProcessRow:
+        case WidgetKind::FrozenRow:
+            return selected ? RGB(44, 86, 146) : RGB(30, 30, 30);
+        case WidgetKind::Input:
+            return RGB(40, 40, 40);
+        case WidgetKind::Panel:
+            return RGB(22, 22, 22);
+        case WidgetKind::Label:
+        default:
+            return CLR_NONE;
+    }
+}
+
+void draw(HDC dc, int width, int height) {
+    HBRUSH background = CreateSolidBrush(RGB(16, 16, 16));
+    RECT all{0, 0, width, height};
+    FillRect(dc, &all, background);
     DeleteObject(background);
 
     SetBkMode(dc, TRANSPARENT);
-    HFONT oldFont = static_cast<HFONT>(SelectObject(dc, g_state.font));
+    HFONT oldFont = static_cast<HFONT>(SelectObject(dc, g_app.font));
 
-    // Header: what we are attached to and how many hits are left.
-    RECT header{kPadding, kPadding - 2, width - kPadding, kPadding + g_state.lineHeight};
-    SetTextColor(dc, RGB(120, 180, 255));
-    std::wstring status = L"Guardian PC  |  ";
-    status += widen(g_state.session.statusLine());
-    DrawTextW(dc, status.c_str(), -1, &header, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    ScreenToClient(g_app.window, &cursor);
 
-    RECT rule{kPadding, kPadding + g_state.lineHeight, width - kPadding,
-              kPadding + g_state.lineHeight + 1};
-    HBRUSH line = CreateSolidBrush(RGB(70, 70, 70));
-    FillRect(dc, &rule, line);
-    DeleteObject(line);
+    for (const guardian::ui::Widget& widget : g_app.model.widgets) {
+        const bool hovered = widget.rect.contains(cursor.x, cursor.y);
+        RECT box{widget.rect.x, widget.rect.y, widget.rect.x + widget.rect.w,
+                 widget.rect.y + widget.rect.h};
+        const COLORREF fill = kindColour(widget.kind, widget.selected, hovered);
+        if (fill != CLR_NONE) {
+            HBRUSH brush = CreateSolidBrush(fill);
+            FillRect(dc, &box, brush);
+            DeleteObject(brush);
+        }
 
-    const std::deque<std::string>& lines = g_state.session.scrollback();
-    const int rows = visibleLineCount(client);
-    const int first = std::max(0, static_cast<int>(lines.size()) - rows - g_state.scrollOffset);
-    const int last = std::min(static_cast<int>(lines.size()), first + rows);
-
-    int y = kPadding + g_state.lineHeight + 6;
-    for (int i = first; i < last; ++i) {
-        const std::string& text = lines[static_cast<std::size_t>(i)];
-        COLORREF colour = RGB(220, 220, 220);
-        if (!text.empty() && text[0] == '>') {
-            colour = RGB(255, 200, 90);
-        } else if (text.rfind("error:", 0) == 0) {
-            colour = RGB(255, 120, 120);
-        } else if (text.rfind("frozen", 0) == 0 || text.find("hits") != std::string::npos) {
-            colour = RGB(130, 220, 160);
+        RECT text = box;
+        text.left += kPadding;
+        text.right -= 2;
+        COLORREF colour = RGB(214, 214, 214);
+        if (widget.kind == guardian::ui::WidgetKind::Label) {
+            colour = widget.rect.y < 30 ? RGB(130, 185, 255) : RGB(170, 170, 170);
+        } else if (widget.kind == guardian::ui::WidgetKind::Input) {
+            colour = RGB(235, 235, 235);
+        } else if (widget.selected) {
+            colour = RGB(255, 255, 255);
         }
         SetTextColor(dc, colour);
-        RECT row{kPadding, y, width - kPadding, y + g_state.lineHeight};
-        const std::wstring wide = widen(text);
-        DrawTextW(dc, wide.c_str(), -1, &row, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
-        y += g_state.lineHeight;
+        DrawTextW(dc, widen(widget.label).c_str(), -1, &text,
+                  DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+
+        if (widget.kind == guardian::ui::WidgetKind::Input &&
+            g_app.ui.focus == (widget.action == "focus:filter" ? 1 : 2)) {
+            HBRUSH border = CreateSolidBrush(RGB(96, 150, 226));
+            FrameRect(dc, &box, border);
+            DeleteObject(border);
+        }
     }
-
-    // Input line with a caret.
-    const int inputTop = height - kPadding - g_state.lineHeight;
-    RECT inputRow{kPadding, inputTop, width - kPadding, inputTop + g_state.lineHeight};
-    SetTextColor(dc, RGB(255, 255, 255));
-    const std::wstring prompt = L"> " + widen(g_state.input) + L"_";
-    DrawTextW(dc, prompt.c_str(), -1, &inputRow, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
-
-    SetTextColor(dc, RGB(110, 110, 110));
-    RECT hint{kPadding, height - kPadding - 2, width - kPadding, height};
-    DrawTextW(dc, L"Insert - hide, Enter - run, Up/Down - history, PgUp/PgDn - scroll, Esc - hide",
-              -1, &hint, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 
     SelectObject(dc, oldFont);
 }
@@ -156,31 +221,28 @@ void draw(HDC dc, const RECT& client) {
 LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
         case WM_CREATE: {
-            g_state.font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                       DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                       CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
-            if (!g_state.font) {
-                g_state.font = static_cast<HFONT>(GetStockObject(ANSI_FIXED_FONT));
-            }
-            HDC dc = GetDC(window);
-            HFONT old = static_cast<HFONT>(SelectObject(dc, g_state.font));
-            TEXTMETRICW metrics{};
-            GetTextMetricsW(dc, &metrics);
-            g_state.lineHeight = metrics.tmHeight + metrics.tmExternalLeading;
-            SelectObject(dc, old);
-            ReleaseDC(window, dc);
+            g_app.window = window;
+            g_app.font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                     CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                     DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            if (!g_app.font) g_app.font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
 
             RegisterHotKey(window, kHotkeyToggle, MOD_NOREPEAT, VK_INSERT);
-            SetTimer(window, kRefreshTimer, 400, nullptr);
+            SetTimer(window, kRefreshTimer, 500, nullptr);
 
             RECT work{};
             SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-            SetWindowPos(window, HWND_TOPMOST, work.left + 40, work.top + 40, kWindowWidth,
-                         kWindowHeight, SWP_SHOWWINDOW);
+            const int width = guardian::ui::kDefaultWidth;
+            const int height = guardian::ui::kDefaultHeight;
+            SetWindowPos(window, HWND_TOPMOST, work.left + 40, work.top + 30, width, height,
+                         SWP_SHOWWINDOW);
+
+            reloadProcesses();
+            g_app.message = "1) выбери процесс слева  2) тип значения  3) введи число и нажми «Найти»";
+            rebuild();
             ShowWindow(window, SW_SHOW);
             SetForegroundWindow(window);
             SetFocus(window);
-            g_state.session.execute("status");
             return 0;
         }
         case WM_PAINT: {
@@ -191,7 +253,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
             HDC memory = CreateCompatibleDC(dc);
             HBITMAP bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
             HBITMAP oldBitmap = static_cast<HBITMAP>(SelectObject(memory, bitmap));
-            draw(memory, client);
+            draw(memory, client.right, client.bottom);
             BitBlt(dc, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
             SelectObject(memory, oldBitmap);
             DeleteObject(bitmap);
@@ -201,17 +263,43 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         case WM_ERASEBKGND:
             return 1;
+        case WM_LBUTTONDOWN: {
+            const int x = GET_X_LPARAM(lParam);
+            const int y = GET_Y_LPARAM(lParam);
+            const guardian::ui::Widget* widget = guardian::ui::hitTest(g_app.model, x, y);
+            if (widget && widget->kind == guardian::ui::WidgetKind::Label && y < 30) {
+                ReleaseCapture();
+                SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+                return 0;
+            }
+            clickAt(x, y);
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            POINT cursor{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ScreenToClient(window, &cursor);
+            guardian::ui::scrollBy(&g_app.ui, g_app.model, cursor.x, cursor.y,
+                                   GET_WHEEL_DELTA_WPARAM(wParam));
+            rebuild();
+            InvalidateRect(window, nullptr, FALSE);
+            return 0;
+        }
         case WM_CHAR: {
             const wchar_t ch = static_cast<wchar_t>(wParam);
+            std::string* field = g_app.ui.focus == 1 ? &g_app.ui.processFilter
+                                 : g_app.ui.focus == 2 ? &g_app.ui.valueText : nullptr;
+            if (!field) return 0;
             if (ch == L'\r') {
-                executeInput(window);
+                if (g_app.ui.focus == 2) runCommand("scan " + g_app.ui.valueText);
             } else if (ch == L'\b') {
-                if (!g_state.input.empty()) g_state.input.pop_back();
-                InvalidateRect(window, nullptr, FALSE);
-            } else if (ch >= 32 && ch < 127 && g_state.input.size() < 200) {
-                g_state.input.push_back(static_cast<char>(ch));
-                InvalidateRect(window, nullptr, FALSE);
+                if (!field->empty()) field->pop_back();
+            } else if (ch >= 32 && ch < 127 && field->size() < 64) {
+                field->push_back(static_cast<char>(ch));
+            } else {
+                return 0;
             }
+            rebuild();
+            InvalidateRect(window, nullptr, FALSE);
             return 0;
         }
         case WM_KEYDOWN: {
@@ -219,29 +307,18 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
                 case VK_ESCAPE:
                     hideOverlay(window);
                     return 0;
-                case VK_UP:
-                    if (g_state.historyCursor > 0) {
-                        --g_state.historyCursor;
-                        g_state.input = g_state.history[g_state.historyCursor];
-                        InvalidateRect(window, nullptr, FALSE);
-                    }
-                    return 0;
-                case VK_DOWN:
-                    if (g_state.historyCursor + 1 < g_state.history.size()) {
-                        ++g_state.historyCursor;
-                        g_state.input = g_state.history[g_state.historyCursor];
-                    } else {
-                        g_state.historyCursor = g_state.history.size();
-                        g_state.input.clear();
-                    }
+                case VK_F5:
+                    reloadProcesses();
+                    rebuild();
                     InvalidateRect(window, nullptr, FALSE);
                     return 0;
-                case VK_PRIOR:
-                    scroll(window, visibleLineCount({0, 0, kWindowWidth, kWindowHeight}));
+                case VK_DELETE: {
+                    if (g_app.ui.focus == 1) g_app.ui.processFilter.clear();
+                    if (g_app.ui.focus == 2) g_app.ui.valueText.clear();
+                    rebuild();
+                    InvalidateRect(window, nullptr, FALSE);
                     return 0;
-                case VK_NEXT:
-                    scroll(window, -visibleLineCount({0, 0, kWindowWidth, kWindowHeight}));
-                    return 0;
+                }
                 default:
                     return 0;
             }
@@ -258,23 +335,19 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
         }
         case WM_TIMER: {
             if (wParam == kRefreshTimer && IsWindowVisible(window)) {
+                rebuild();
                 InvalidateRect(window, nullptr, FALSE);
             }
             return 0;
         }
-        case WM_LBUTTONDOWN: {
-            // Drag the overlay around by its header.
-            int y = GET_Y_LPARAM(lParam);
-            if (y < kPadding + g_state.lineHeight * 2) {
-                ReleaseCapture();
-                SendMessageW(window, WM_NCLBUTTONDOWN, HTCAPTION, 0);
-                return 0;
-            }
+        case WM_CLOSE:
+            g_app.session.execute("quit");
+            DestroyWindow(window);
             return 0;
-        }
         case WM_DESTROY:
             UnregisterHotKey(window, kHotkeyToggle);
             KillTimer(window, kRefreshTimer);
+            g_app.session.freezer().stop();
             PostQuitMessage(0);
             return 0;
         default:
@@ -291,27 +364,25 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     windowClass.cbSize = sizeof(windowClass);
     windowClass.lpfnWndProc = windowProc;
     windowClass.hInstance = instance;
-    windowClass.hCursor = LoadCursorW(nullptr, IDC_IBEAM);
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
     windowClass.lpszClassName = L"GuardianPCOverlay";
     if (!RegisterClassExW(&windowClass)) {
-        MessageBoxW(nullptr, L"Cannot register the overlay window class", L"Guardian PC",
+        MessageBoxW(nullptr, L"Не удалось создать окно Guardian PC", L"Guardian PC",
                     MB_ICONERROR);
         return 1;
     }
 
     HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
-                                  windowClass.lpszClassName, L"Guardian PC",
-                                  WS_POPUP, CW_USEDEFAULT, CW_USEDEFAULT, kWindowWidth,
-                                  kWindowHeight, nullptr, nullptr, instance, nullptr);
+                                  windowClass.lpszClassName, L"Guardian PC", WS_POPUP,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, guardian::ui::kDefaultWidth,
+                                  guardian::ui::kDefaultHeight, nullptr, nullptr, instance,
+                                  nullptr);
     if (!window) {
-        MessageBoxW(nullptr, L"Cannot create the overlay window", L"Guardian PC", MB_ICONERROR);
+        MessageBoxW(nullptr, L"Не удалось создать окно Guardian PC", L"Guardian PC", MB_ICONERROR);
         return 1;
     }
-    SetLayeredWindowAttributes(window, 0, 235, LWA_ALPHA);
-
-    g_state.session.pushScrollback(
-        "Guardian PC is ready: 'list' shows processes, 'open <pid|name>' attaches, "
-        "'scan <value>' searches, 'freeze <n> <value>' edits in real time.");
+    SetLayeredWindowAttributes(window, 0, 244, LWA_ALPHA);
 
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {

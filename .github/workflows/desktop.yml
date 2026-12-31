@@ -25,14 +25,14 @@ jobs:
         run: cmake -S desktop/guardian -B build-guardian -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build-guardian -j"$(nproc)"
-      - name: Tests (unit + live process)
+      - name: Tests (unit + live process + window layout)
         run: ctest --test-dir build-guardian --output-on-failure
       - name: Smoke test the CLI
         run: |
           ./build-guardian/guardian_cli --exec "status" --exec "type f32" --exec "help" | head -20
 
-  windows-cross:
-    name: Windows cross-compile (overlay)
+  windows:
+    name: GuardianPC.exe (Windows, one program, no console)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,23 +46,34 @@ jobs:
             -DCMAKE_CXX_COMPILER=x86_64-w64-mingw32-g++ \
             -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
             -DCMAKE_BUILD_TYPE=Release
-      - name: Build overlay
+      - name: Build GuardianPC.exe
         shell: bash
         run: |
-          if ! cmake --build build-win -j"$(nproc)" --target GuardianPC guardian_cli > win-build.log 2>&1; then
+          if ! cmake --build build-win -j"$(nproc)" --target GuardianPC > win-build.log 2>&1; then
             message=$(grep -E "error|Error|undefined reference|ld returned" win-build.log | tail -c 3000 | tr '\r\n' '  ' || true)
             echo "::error file=desktop/guardian/src/win/overlay_win32.cpp::${message}"
             tail -80 win-build.log
             exit 1
           fi
           tail -5 win-build.log
+      - name: It must be a GUI program without a console window
+        shell: bash
+        run: |
+          ls -l build-win/GuardianPC.exe
+          objdump -p build-win/GuardianPC.exe | grep -E "Subsystem|DLL Name" | head -12
+          objdump -p build-win/GuardianPC.exe | grep -q "Windows GUI" || {
+            echo "::error::GuardianPC.exe must be a GUI program (no console)"; exit 1; }
+          if objdump -p build-win/GuardianPC.exe | grep -qE "libstdc\+\+|libgcc_s|libwinpthread"; then
+            echo "::error::GuardianPC.exe still needs MinGW DLLs next to it"; exit 1
+          fi
+      - name: Package the single exe
+        shell: bash
+        run: |
+          mkdir -p dist-windows
+          cp build-win/GuardianPC.exe dist-windows/GuardianPC.exe
+          cp desktop/guardian/README.txt dist-windows/README.txt
+          ls -l dist-windows
       - uses: actions/upload-artifact@v4
         with:
           name: GuardianPC-Windows
-          path: |
-            build-win/GuardianPC.exe
-            build-win/guardian_cli.exe
-      - name: Check the executables
-        run: |
-          ls -l build-win/GuardianPC.exe build-win/guardian_cli.exe
-          x86_64-w64-mingw32-objdump -p build-win/GuardianPC.exe | grep -E "DLL Name|Subsystem" | head -10
+          path: dist-windows/

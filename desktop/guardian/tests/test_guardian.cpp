@@ -12,6 +12,7 @@
 #include "guardian/scanner.h"
 #include "guardian/session.h"
 #include "guardian/value.h"
+#include "ui/layout.h"
 
 #ifndef _WIN32
 #include <sys/wait.h>
@@ -103,6 +104,101 @@ void testSessionBasics() {
     check(session.statusLine().find("no process") != std::string::npos, "status shows no process");
 }
 
+void testUiModel() {
+    std::printf("overlay widgets\n");
+    guardian::Session session;
+    guardian::ui::UiState state;
+
+    std::vector<guardian::ProcessEntry> processes;
+    processes.push_back({4242, "game.exe"});
+    processes.push_back({777, "browser.exe"});
+
+    guardian::ui::UiModel model = guardian::ui::buildUi(
+        session, state, processes, "готово", guardian::ui::kDefaultWidth,
+        guardian::ui::kDefaultHeight);
+    check(!model.widgets.empty(), "the window has widgets");
+
+    // Everything stays inside the window and rows never overlap the logo line.
+    for (const guardian::ui::Widget& widget : model.widgets) {
+        check(widget.rect.x >= 0 && widget.rect.y >= 0 &&
+                  widget.rect.x + widget.rect.w <= guardian::ui::kDefaultWidth &&
+                  widget.rect.y + widget.rect.h <= guardian::ui::kDefaultHeight,
+              "widget fits the window: " + widget.label);
+        check(widget.rect.w > 0 && widget.rect.h > 0, "widget has an area: " + widget.label);
+    }
+
+    // Buttons are reachable by their label and clicks map to commands.
+    const guardian::ui::Widget* scanButton = nullptr;
+    const guardian::ui::Widget* f32Button = nullptr;
+    const guardian::ui::Widget* processRow = nullptr;
+    for (const guardian::ui::Widget& widget : model.widgets) {
+        if (widget.label == "Найти") scanButton = &widget;
+        if (widget.label == "f32") f32Button = &widget;
+        if (widget.action == "open:4242") processRow = &widget;
+    }
+    check(scanButton != nullptr, "the search button exists");
+    check(f32Button != nullptr, "the f32 type button exists");
+    check(processRow != nullptr, "the process list shows the game");
+
+    if (scanButton) {
+        const guardian::ui::Widget* hit = guardian::ui::hitTest(
+            model, scanButton->rect.x + 3, scanButton->rect.y + 3);
+        check(hit == scanButton, "hit testing finds the search button");
+        check(guardian::ui::actionToCommand(scanButton->action, session, state).empty(),
+              "search with an empty field does nothing");
+    }
+    if (processRow) {
+        check(guardian::ui::actionToCommand(processRow->action, session, state) == "open 4242",
+              "clicking a process attaches to it");
+    }
+    if (f32Button) {
+        check(guardian::ui::actionToCommand(f32Button->action, session, state) == "type f32",
+              "clicking f32 switches the value type");
+    }
+
+    state.valueText = "100";
+    check(guardian::ui::actionToCommand("scan", session, state) == "scan 100", "search command");
+    check(guardian::ui::actionToCommand("next:dec", session, state) == "next dec 100",
+          "filter command keeps the value");
+    check(guardian::ui::actionToCommand("next:inc", session, state) == "next inc 100",
+          "relative filter command");
+    check(guardian::ui::actionToCommand("write", session, state).empty(),
+          "write needs a selected row");
+    state.selectedHit = 2;
+    check(guardian::ui::actionToCommand("write", session, state) == "write 3 100",
+          "write works on the selected row");
+    check(guardian::ui::actionToCommand("freeze", session, state) == "freeze 3 100",
+          "freeze works on the selected row");
+    check(guardian::ui::actionToCommand("unfreeze:all", session, state) == "unfreeze all",
+          "release all");
+    check(guardian::ui::actionToCommand("unfreeze:1", session, state) == "unfreeze 2",
+          "release one");
+    check(guardian::ui::actionToCommand("select:1", session, state).empty(),
+          "selecting a row only touches the window");
+    check(guardian::ui::actionToCommand("hide", session, state).empty(),
+          "hide is a window action");
+
+    // The filter narrows the visible process rows.
+    guardian::ui::UiState filtered;
+    filtered.processFilter = "br";
+    guardian::ui::UiModel filteredModel = guardian::ui::buildUi(
+        session, filtered, processes, "", guardian::ui::kDefaultWidth,
+        guardian::ui::kDefaultHeight);
+    bool sawGame = false;
+    bool sawBrowser = false;
+    for (const guardian::ui::Widget& widget : filteredModel.widgets) {
+        if (widget.action == "open:4242") sawGame = true;
+        if (widget.action == "open:777") sawBrowser = true;
+    }
+    check(!sawGame && sawBrowser, "the process filter hides non matching rows");
+
+    // Scrolling stays inside the list.
+    guardian::ui::UiState scrolled;
+    guardian::ui::scrollBy(&scrolled, model, model.resultsArea.x + 5,
+                           model.resultsArea.y + 5, -120);
+    check(scrolled.resultsScroll == 0, "scroll never goes negative");
+}
+
 #ifndef _WIN32
 // ---------------------------------------------------------------------------
 // end to end against a real process
@@ -187,6 +283,23 @@ void testAgainstProcess(const char* targetPath) {
     }
     check(session.statusLine().find("pid " + std::to_string(child.pid)) != std::string::npos,
           "status names the process");
+
+    // --- the same scan driven through the overlay widgets ------------------
+    guardian::ui::UiState uiState;
+    uiState.valueText = "987654321";
+    guardian::ui::UiModel model = guardian::ui::buildUi(
+        session, uiState, {}, "", guardian::ui::kDefaultWidth, guardian::ui::kDefaultHeight);
+    const guardian::ui::Widget* findButton = nullptr;
+    for (const guardian::ui::Widget& widget : model.widgets) {
+        if (widget.label == "Найти") findButton = &widget;
+    }
+    check(findButton != nullptr, "the window has a search button while attached");
+    session.execute("type i32");
+    if (findButton) {
+        session.execute(guardian::ui::actionToCommand(findButton->action, session, uiState));
+    }
+    check(session.scanner().hits().size() >= 1,
+          "the button-driven search finds the live value");
 
     // --- int32 exact scan, then find which hit is the health variable ------
     session.execute("type i32");
@@ -288,6 +401,7 @@ int main(int argc, char** argv) {
     std::printf("guardian tests\n");
     testValues();
     testSessionBasics();
+    testUiModel();
 #ifndef _WIN32
     if (argc > 1) {
         testAgainstProcess(argv[1]);
