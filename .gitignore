@@ -5,3 +5,8 @@ android/app/build/
 android/local.properties
 *.apk
 *.aab
+android/sdengine/build/
+.cxx/
+build-guardian/
+build-win/
+desktop/guardian/build/
