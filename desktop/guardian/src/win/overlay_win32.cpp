@@ -14,6 +14,7 @@
 #endif
 
 #include <windows.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <string>
@@ -37,7 +38,6 @@ struct OverlayState {
     int scrollOffset = 0;  // 0 = stick to the newest line
     HFONT font = nullptr;
     int lineHeight = 18;
-    bool altTabWindow = false;
     HWND previousFocus = nullptr;
 };
 
@@ -55,11 +55,6 @@ std::wstring widen(const std::string& text) {
 int visibleLineCount(const RECT& client) {
     const int usable = static_cast<int>(client.bottom) - kPadding * 2 - g_state.lineHeight * 2;
     return std::max(1, usable / g_state.lineHeight);
-}
-
-void appendOutput(const std::string& text) {
-    // Session already pushed the text into its scrollback; nothing else to do.
-    (void) text;
 }
 
 void executeInput(HWND window) {
@@ -289,7 +284,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     SetProcessDPIAware();
 
     WNDCLASSEXW windowClass{};

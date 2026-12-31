@@ -39,6 +39,7 @@ jobs:
       - name: Install MinGW
         run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64
       - name: Configure
+        shell: bash
         run: |
           cmake -S desktop/guardian -B build-win \
             -DCMAKE_SYSTEM_NAME=Windows \
@@ -46,7 +47,15 @@ jobs:
             -DCMAKE_C_COMPILER=x86_64-w64-mingw32-gcc \
             -DCMAKE_BUILD_TYPE=Release
       - name: Build overlay
-        run: cmake --build build-win -j"$(nproc)" --target GuardianPC guardian_cli
+        shell: bash
+        run: |
+          if ! cmake --build build-win -j"$(nproc)" --target GuardianPC guardian_cli > win-build.log 2>&1; then
+            message=$(grep -E "error|Error|undefined reference|ld returned" win-build.log | tail -c 3000 | tr '\r\n' '  ' || true)
+            echo "::error file=desktop/guardian/src/win/overlay_win32.cpp::${message}"
+            tail -80 win-build.log
+            exit 1
+          fi
+          tail -5 win-build.log
       - name: Check the executables
         run: |
           ls -l build-win/GuardianPC.exe build-win/guardian_cli.exe
