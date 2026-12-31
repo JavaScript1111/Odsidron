@@ -37,6 +37,16 @@ if(WIN32)
     target_compile_options(GuardianPC PRIVATE -Wall -Wextra)
 endif()
 
+# A MinGW build must not need libstdc++/libgcc/winpthread DLLs next to the exe:
+# the user just copies GuardianPC.exe and runs it.
+if(MINGW)
+    foreach(target guardian_cli GuardianPC)
+        if(TARGET ${target})
+            target_link_options(${target} PRIVATE -static -static-libgcc -static-libstdc++)
+        endif()
+    endforeach()
+endif()
+
 enable_testing()
 
 add_executable(guardian_target tests/target_proc.cpp)

@@ -56,6 +56,12 @@ jobs:
             exit 1
           fi
           tail -5 win-build.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GuardianPC-Windows
+          path: |
+            build-win/GuardianPC.exe
+            build-win/guardian_cli.exe
       - name: Check the executables
         run: |
           ls -l build-win/GuardianPC.exe build-win/guardian_cli.exe
