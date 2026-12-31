@@ -29,6 +29,8 @@
 namespace {
 
 constexpr int kHotkeyToggle = 1;
+// MinGW's wingdi.h has no CLR_NONE, so the "no fill" colour is ours.
+constexpr COLORREF kNoFill = 0xFFFFFFFFu;
 constexpr UINT kRefreshTimer = 1;
 constexpr int kPadding = 6;
 
@@ -164,7 +166,7 @@ COLORREF kindColour(guardian::ui::WidgetKind kind, bool selected, bool hovered) 
             return RGB(22, 22, 22);
         case WidgetKind::Label:
         default:
-            return CLR_NONE;
+            return kNoFill;
     }
 }
 
@@ -186,7 +188,7 @@ void draw(HDC dc, int width, int height) {
         RECT box{widget.rect.x, widget.rect.y, widget.rect.x + widget.rect.w,
                  widget.rect.y + widget.rect.h};
         const COLORREF fill = kindColour(widget.kind, widget.selected, hovered);
-        if (fill != CLR_NONE) {
+        if (fill != kNoFill) {
             HBRUSH brush = CreateSolidBrush(fill);
             FillRect(dc, &box, brush);
             DeleteObject(brush);
@@ -222,9 +224,9 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
     switch (message) {
         case WM_CREATE: {
             g_app.window = window;
-            g_app.font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                     CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                     DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+            g_app.font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                     DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                     CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
             if (!g_app.font) g_app.font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
 
             RegisterHotKey(window, kHotkeyToggle, MOD_NOREPEAT, VK_INSERT);
