@@ -133,7 +133,7 @@ bool pickNumberUnderCursor(std::string* number, std::string* why) {
     accessible->Release();
     VariantClear(&child);
 
-    if (!extractNumber(text, number)) {
+    if (!guardian::extractNumber(text, number)) {
         if (why) *why = "под курсором нет числа - наведи на число в окне игры";
         return false;
     }
