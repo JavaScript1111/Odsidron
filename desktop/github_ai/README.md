@@ -5,6 +5,9 @@ coding model. The model runs on the computer; repository access and commits use
 the GitHub API. The app does not send source code to an AI service and never
 pushes AI edits without the user clicking **Review & push**.
 
+This Windows app ports the Android project's local-AI/GitHub workflow only; it
+does not include the Android 3D studio or image-generation screens.
+
 ## Use
 
 1. Download and run `ObsidianGitHubAI.exe` from the `Obsidian-GitHub-AI-Windows`
@@ -35,7 +38,8 @@ pending edits remain local to the app until the user confirms the push.
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install "cmake>=3.29,<4" -r desktop\github_ai\requirements.txt pyinstaller
+pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu `
+  -r desktop\github_ai\requirements.txt pyinstaller
 python -m unittest discover -s desktop\github_ai\tests
 pyinstaller --noconfirm --clean --onefile --windowed --collect-all llama_cpp `
   --workpath desktop\github_ai\build --name ObsidianGitHubAI desktop\github_ai\app.py
