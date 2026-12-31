@@ -10,3 +10,6 @@ android/sdengine/build/
 build-guardian/
 build-win/
 desktop/guardian/build/
+desktop/github_ai/build/
+__pycache__/
+*.py[cod]

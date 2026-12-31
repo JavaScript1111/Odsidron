@@ -1,0 +1,49 @@
+name: GitHub AI Desktop Build
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'desktop/github_ai/**'
+      - '.github/workflows/github-ai-desktop.yml'
+  pull_request:
+    paths:
+      - 'desktop/github_ai/**'
+      - '.github/workflows/github-ai-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows portable app
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: desktop/github_ai/requirements.txt
+      - name: Install local inference runtime and packager
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "cmake>=3.29,<4"
+          python -m pip install -r desktop/github_ai/requirements.txt pyinstaller
+        env:
+          CMAKE_GENERATOR: Visual Studio 17 2022
+          CMAKE_GENERATOR_PLATFORM: x64
+          CMAKE_ARGS: -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
+      - name: Run tests
+        run: python -m unittest discover -s desktop/github_ai/tests
+      - name: Package one-file Windows app
+        run: >-
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --collect-all llama_cpp --workpath desktop/github_ai/build
+          --name ObsidianGitHubAI desktop/github_ai/app.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Obsidian-GitHub-AI-Windows
+          path: dist/ObsidianGitHubAI.exe
