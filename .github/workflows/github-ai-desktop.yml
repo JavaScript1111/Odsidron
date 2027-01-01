@@ -1,0 +1,43 @@
+name: GitHub AI Desktop Build
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'desktop/github_ai/**'
+      - '.github/workflows/github-ai-desktop.yml'
+  pull_request:
+    paths:
+      - 'desktop/github_ai/**'
+      - '.github/workflows/github-ai-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows portable app
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: desktop/github_ai/requirements.txt
+      - name: Install local inference runtime and packager
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r desktop/github_ai/requirements.txt pyinstaller
+      - name: Run tests
+        run: python -m unittest discover -s desktop/github_ai/tests
+      - name: Package one-file Windows app
+        run: >-
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --collect-all llama_cpp --workpath desktop/github_ai/build
+          --name ObsidianGitHubAI desktop/github_ai/app.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Obsidian-GitHub-AI-Windows
+          path: dist/ObsidianGitHubAI.exe
