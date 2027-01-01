@@ -2,16 +2,18 @@ import difflib
 import json
 import os
 import queue
+import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-try:
+if __package__:
     from .agent import LocalModel, run_turn
     from .core import GitHubClient, RepoWorkspace
     from .models import DEFAULT_MODEL_URL, download_model
     from .token_store import protect_token, unprotect_token
-except ImportError:
+else:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from agent import LocalModel, run_turn
     from core import GitHubClient, RepoWorkspace
     from models import DEFAULT_MODEL_URL, download_model
